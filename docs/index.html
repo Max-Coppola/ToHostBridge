@@ -3,278 +3,158 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="google-site-verification" content="google4a6a02ea05f53018" />
-    <meta name="keywords"
-        content="Yamaha TO HOST Driver alternative, Yamaha TO HOST Driver windows 10, Yamaha TO HOST Driver windows 11, CBX Driver windows 10, CBX alternative, TO HOST Yamaha windows 10, USB Serial TO HOST Yamaha, MIDI Serial Bridge, Yamaha MU128 Windows 11, Yamaha MU2000 Driver, XG MIDI Serial, Yamaha UX16 alternative, Legacy Yamaha MIDI Driver">
-    <title>ToHost Bridge | Yamaha TO HOST MIDI Serial Bridge</title>
-    <link rel="icon" type="image/x-icon" href="favicon.ico">
-    <link rel="stylesheet" href="style.css">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ToHost Bridge: use Yamaha TO HOST synths on Windows 7 to 11</title>
+    <meta name="description" content="Free replacement for Yamaha's CBX serial driver. Connects MU, QY, CS and other TO HOST synths to 32-bit and 64-bit Windows with up to 7 MIDI ports over one serial cable.">
+    <meta name="google-site-verification" content="google4a6a02ea05f53018">
+    <link rel="canonical" href="https://max-coppola.github.io/ToHostBridge/">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="ToHost Bridge">
+    <meta property="og:description" content="Use Yamaha TO HOST synths on Windows 7 to 11.">
+    <meta property="og:url" content="https://max-coppola.github.io/ToHostBridge/">
+    <meta property="og:image" content="https://max-coppola.github.io/ToHostBridge/assets/Connection%20tab.png">
+    <link rel="icon" href="favicon.ico">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=Outfit:wght@500;700&display=swap"
-        rel="stylesheet">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Outfit:wght@600;700&display=swap">
+    <link rel="stylesheet" href="style.css">
 </head>
 
 <body>
     <header>
         <nav>
-            <div class="logo">TO<span>HOST</span> BRIDGE</div>
-            <div class="links">
-                <a href="#performance">Videos</a>
-                <a href="#features">Features</a>
-                <a href="#screenshots">Interface</a>
-                <a href="#requirements">Requirements</a>
-                <a href="https://github.com/Max-Coppola/ToHostBridge" class="btn-github">GitHub</a>
-            </div>
+            <a href="#top" class="logo"><img src="assets/icon.png" width="28" height="28" alt="">ToHost Bridge</a>
+            <a href="#videos">Videos</a>
+            <a href="#setup">Setup</a>
+            <a href="#ports">MIDI ports</a>
+            <a href="https://github.com/Max-Coppola/ToHostBridge">GitHub</a>
         </nav>
     </header>
 
-    <section class="hero">
-        <div class="hero-content">
-            <h1>MIDI Bridge for Yamaha Synthesizers</h1>
-            <p>Connects Yamaha synths with a TO HOST serial port to Windows.<br><br>Up to 7 virtual MIDI ports share one 38,400 baud serial cable, so you can play every part and edit sounds from your PC.</p>
-            <div class="hero-btns">
-                <div class="store">
-                    <a href="https://apps.microsoft.com/detail/9plvb2ngp1xs" class="btn-ms-store" id="store-button"
-                        aria-expanded="false" aria-controls="store-notice">
-                        <svg class="ms-logo" viewBox="0 0 23 23" width="24" height="24">
-                            <path fill="#f35325" d="M1 1h10v10H1z" />
-                            <path fill="#81bc06" d="M12 1h10v10H12z" />
-                            <path fill="#05a6f0" d="M1 12h10v10H1z" />
-                            <path fill="#ffba08" d="M12 12h10v10H12z" />
-                        </svg>
-                        <div class="ms-store-text">
-                            <span class="get-it">For Windows 11</span>
-                            <span class="ms-store">Microsoft Store</span>
-                        </div>
-                    </a>
-                    <div class="store-notice" id="store-notice">
-                        <p><strong>Windows 11 only</strong>The Store version doesn't run on older versions of Windows. For those, use GitHub Releases.</p>
-                        <a href="https://apps.microsoft.com/detail/9plvb2ngp1xs" class="store-continue">Continue to the Store &rarr;</a>
-                    </div>
-                </div>
-                <a href="https://github.com/Max-Coppola/ToHostBridge/releases" class="btn-ms-store">
-                    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor"
-                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M12 3v12M7 10l5 5 5-5M4 20h16" />
-                    </svg>
-                    <div class="ms-store-text">
-                        <span class="get-it">For Windows 7 to 11</span>
-                        <span class="ms-store">GitHub Releases</span>
-                    </div>
+    <section class="hero" id="top">
+        <h1>MIDI Bridge for Yamaha Synthesizers</h1>
+        <p>Connects Yamaha synths with a TO HOST port to Windows. It replaces Yamaha's CBX driver, which doesn't work on 64-bit Windows.</p>
+        <div class="downloads">
+            <div class="store">
+                <a href="https://apps.microsoft.com/detail/9plvb2ngp1xs" class="download" id="store-button" aria-expanded="false" aria-controls="store-notice">
+                    <svg viewBox="0 0 23 23" width="24" height="24" aria-hidden="true"><path fill="#f35325" d="M1 1h10v10H1z" /><path fill="#81bc06" d="M12 1h10v10H12z" /><path fill="#05a6f0" d="M1 12h10v10H1z" /><path fill="#ffba08" d="M12 12h10v10H12z" /></svg>
+                    <span><small>For Windows 11</small>Microsoft Store</span>
                 </a>
+                <div class="store-notice" id="store-notice">
+                    <p>The Store version only runs on Windows 11. On Windows 7, 8 or 10, use GitHub Releases.</p>
+                    <a href="https://apps.microsoft.com/detail/9plvb2ngp1xs">Continue to the Store</a>
+                </div>
             </div>
-            <p class="github-note">On Windows 7, 8 or 10? Download it from GitHub Releases.</p>
-            <div class="version">Version 2.1.0 | Windows 7 to 11 | 32/64 bit</div>
+            <a href="https://github.com/Max-Coppola/ToHostBridge/releases" class="download">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"> <path d="M12 3v12M7 10l5 5 5-5M4 20h16" /> </svg>
+                <span><small>For Windows 7 to 11</small>GitHub Releases</span>
+            </a>
+        </div>
+        <p class="note">Version 2.1.0, free and open source</p>
+    </section>
+
+    <section class="shots" id="screenshots">
+        <figure><a href="assets/connection-large.png"><img src="assets/Connection%20tab.png" width="466" height="387" alt="Connection tab, connected to a Yamaha CS1x on COM4"></a><figcaption>Connection</figcaption></figure>
+        <figure><a href="assets/debug-large.png"><img src="assets/Debug%20tab.png" width="466" height="387" alt="Debug View, listing the notes sent to each port"></a><figcaption>Debug View</figcaption></figure>
+        <figure><a href="assets/settings-large.png"><img src="assets/Settings%20tab.png" width="466" height="387" alt="Settings tab"></a><figcaption>Settings</figcaption></figure>
+    </section>
+
+    <section class="columns">
+        <div>
+            <h2>What it does</h2>
+            <ul>
+                <li>7 MIDI outputs (112 channels) and 1 input over one serial cable</li>
+                <li>SysEx in both directions, for bulk dumps and XG editors</li>
+                <li>Shows the MIDI traffic live</li>
+                <li>Can start with Windows and stay in the system tray</li>
+            </ul>
+        </div>
+        <div>
+            <h2>Synths</h2>
+            <p>MU5 to MU2000, QY70, QY100, CS1x, CS2x, CS6x, CS6R, AN1x, S30, S80, S90, VL70-m, CBX-K1, CBX-K2, and the Clavinova and PSR models that have a TO HOST port.</p>
         </div>
     </section>
 
-    <section id="performance" class="video-demo">
-        <div class="container">
-            <h2>Demonstration Videos</h2>
-            <p class="section-subtitle">ToHost Bridge playing Yamaha tone generators.</p>
-            <div class="slider-container">
-                <div class="prev-btn slider-nav">&#10094;</div>
-                <div class="next-btn slider-nav">&#10095;</div>
-
-                <div class="slider-wrapper">
-                    <div class="slider-track" id="slider-track">
-                        <div class="slide">
-                            <iframe src="https://www.youtube.com/embed/Hk0NPLoW5CE" title="MU2000 Setup Demonstration"
-                                frameborder="0"
-                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                                allowfullscreen></iframe>
-                        </div>
-                        <div class="slide">
-                            <iframe src="https://www.youtube.com/embed/jU2ricepsSM" title="Synthesizer Performance"
-                                frameborder="0"
-                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                                allowfullscreen></iframe>
-                        </div>
-                        <div class="slide">
-                            <iframe src="https://www.youtube.com/embed/vFrD39V9v-M" title="MU128 and PLG Performance"
-                                frameborder="0"
-                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                                allowfullscreen></iframe>
-                        </div>
-                        <div class="slide">
-                            <iframe src="https://www.youtube.com/embed/h6RmxyzZxpc" title="XG Hardware Integration"
-                                frameborder="0"
-                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                                allowfullscreen></iframe>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="slider-dots" id="slider-dots">
-                    <div class="dot active"></div>
-                    <div class="dot"></div>
-                    <div class="dot"></div>
-                    <div class="dot"></div>
-                </div>
-            </div>
+    <section id="videos">
+        <h2>Videos</h2>
+        <iframe id="player" src="https://www.youtube.com/embed/Hk0NPLoW5CE" title="opus8 on an MU2000" loading="lazy" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+        <div class="videos">
+            <a href="https://www.youtube.com/watch?v=Hk0NPLoW5CE" data-video="Hk0NPLoW5CE" aria-current="true"><img src="https://i.ytimg.com/vi/Hk0NPLoW5CE/mqdefault.jpg" width="320" height="180" loading="lazy" alt="">opus8 on an MU2000</a>
+            <a href="https://www.youtube.com/watch?v=vFrD39V9v-M" data-video="vFrD39V9v-M"><img src="https://i.ytimg.com/vi/vFrD39V9v-M/mqdefault.jpg" width="320" height="180" loading="lazy" alt="">XG demo songs on an MU128</a>
+            <a href="https://www.youtube.com/watch?v=jU2ricepsSM" data-video="jU2ricepsSM"><img src="https://i.ytimg.com/vi/jU2ricepsSM/mqdefault.jpg" width="320" height="180" loading="lazy" alt="">Three songs on a QY100</a>
+            <a href="https://www.youtube.com/watch?v=h6RmxyzZxpc" data-video="h6RmxyzZxpc"><img src="https://i.ytimg.com/vi/h6RmxyzZxpc/mqdefault.jpg" width="320" height="180" loading="lazy" alt="">FFVII soundtrack on a QY100</a>
         </div>
     </section>
 
-    <section id="features" class="features">
-        <div class="container">
-            <h2>Features</h2>
-            <div class="feature-grid">
-                <div class="feature-card">
-                    <div class="icon">🎹</div>
-                    <h3>7 Virtual Outputs</h3>
-                    <p>Up to 7 MIDI out ports (112 channels) over one serial cable.</p>
-                </div>
-                <div class="feature-card">
-                    <div class="icon">⚡</div>
-                    <h3>Low Latency</h3>
-                    <p>MIDI has its own high-priority threads, so the window never holds it up.</p>
-                </div>
-                <div class="feature-card">
-                    <div class="icon">🛠️</div>
-                    <h3>Choice of MIDI Cable</h3>
-                    <p>Works with Windows MIDI Services, sbvmidi or a virtual MIDI cable you already use.</p>
-                </div>
-                <div class="feature-card">
-                    <div class="icon">📦</div>
-                    <h3>Stays Out of the Way</h3>
-                    <p>It can minimize to the system tray and can reconnect when the COM port comes back.</p>
-                </div>
-            </div>
-        </div>
+    <section id="setup">
+        <h2>Setup</h2>
+        <ol>
+            <li>Connect the synth's TO HOST port to the PC with a USB serial adapter (FTDI recommended) or an RS-232 cable.</li>
+            <li>Set the host switch on the back of the synth to PC-2.</li>
+            <li>Open ToHost Bridge, choose the COM port and click Connect.</li>
+            <li>In your music software, use the MIDI ports CBX Out 1 and up, and CBX In.</li>
+        </ol>
+        <p class="tip">Notes arrive late? Open your USB serial adapter in Device Manager and set its latency timer to 1 ms (Port Settings, Advanced). For anything else, <a href="https://github.com/Max-Coppola/ToHostBridge/issues">open an issue on GitHub</a>.</p>
     </section>
 
-    <section class="features tech-specs">
-        <div class="container">
-            <h2>Technical Details</h2>
-            <div class="feature-grid">
-                <div class="feature-card">
-                    <div class="icon">💾</div>
-                    <h3>SysEx Support</h3>
-                    <p>Works with bulk dumps, voice edits and XG editors.</p>
-                </div>
-                <div class="feature-card">
-                    <div class="icon">🚀</div>
-                    <h3>38,400 Baud Rate</h3>
-                    <p>TO HOST operates at 38,400 baud, roughly 23% faster than standard 31,250 baud MIDI DIN cables.</p>
-                </div>
-                <div class="feature-card">
-                    <div class="icon">🔌</div>
-                    <h3>Single Cable Connection</h3>
-                    <p>One mini-DIN 8-pin to USB cable carries every part.</p>
-                </div>
-                <div class="feature-card drawback">
-                    <div class="icon">⚠️</div>
-                    <h3>Keep It Open</h3>
-                    <p>ToHost Bridge has to stay open while you play.</p>
-                </div>
-            </div>
-        </div>
+    <section id="ports">
+        <h2>Where the MIDI ports come from</h2>
+        <p>The installer asks which one to use. You can change it later in Settings.</p>
+        <dl>
+            <div><dt>Windows MIDI Services</dt><dd>Part of Windows 11 25H2 and later, so there is nothing else to install. 64-bit only.</dd></div>
+            <div><dt>sbvmidi</dt><dd>A free driver by <a href="https://springbeats.com/sbvmidi/">Springbeats</a> for Windows 7 and later. The GitHub installers include its setup, with their permission. Its ports have their own names: Springbeats vMIDI1 to vMIDI7 are Out 1 to 7, and vMIDI8 is In. It can lose data when music software sends a large SysEx dump to the synth, so use Windows MIDI Services for those.</dd></div>
+            <div><dt>Your own cable</dt><dd>If you already use a virtual MIDI cable, choose its ports in Settings.</dd></div>
+        </dl>
     </section>
 
-    <section id="screenshots" class="gallery">
-        <div class="container">
-            <h2>Screenshots</h2>
-            <p class="section-subtitle">ToHost Bridge with a Yamaha CS1x on COM4.</p>
-            <div class="screenshot-grid">
-                <div class="screenshot">
-                    <img src="assets/Connection%20tab.png" alt="Connection Tab">
-                    <span>Connection Tab</span>
-                </div>
-                <div class="screenshot">
-                    <img src="assets/Debug%20tab.png" alt="Debug View Tab">
-                    <span>Debug View Tab</span>
-                </div>
-                <div class="screenshot">
-                    <img src="assets/Settings%20tab.png" alt="Settings Tab">
-                    <span>Settings Tab</span>
-                </div>
-            </div>
-        </div>
-    </section>
+    <dialog id="viewer" aria-label="Screenshot">
+        <img src="assets/connection-large.png" width="944" height="749" alt="Connection tab, connected to a Yamaha CS1x on COM4">
+        <img src="assets/debug-large.png" width="944" height="749" alt="Debug View, listing the notes sent to each port">
+        <img src="assets/settings-large.png" width="944" height="749" alt="Settings tab">
+        <button type="button" aria-label="Close">&times;</button>
+    </dialog>
 
-    <section id="requirements" class="requirements">
-        <div class="container">
-            <h2>Requirements</h2>
-            <p class="section-subtitle">Pick where the virtual MIDI ports come from. The installer asks, and you can change it later in Settings.</p>
-            <div class="dependency-grid">
-                <div class="dep-card">
-                    <h3>Windows MIDI Services</h3>
-                    <p>Built into Windows 11 25H2 and later, so you don't install anything else. 64-bit version only.</p>
-                </div>
-                <div class="dep-card">
-                    <h3>sbvmidi</h3>
-                    <p>A free virtual MIDI driver by Springbeats, for Windows 7 and later. Our GitHub installers include its setup, with their permission. Its ports Springbeats vMIDI1 to vMIDI7 are Out 1 to 7, and vMIDI8 is In.</p>
-                    <div class="dep-actions">
-                        <a href="https://springbeats.com/sbvmidi/"
-                            class="btn-primary" target="_blank" rel="noopener">About sbvmidi &rarr;</a>
-                    </div>
-                </div>
-                <div class="dep-card">
-                    <h3>Your own cable</h3>
-                    <p>Already use a virtual MIDI cable? Choose its ports in Settings.</p>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <footer>
-        <div class="container">
-            <p>&copy; 2026 Maxime Coppola. Open Source under the MIT License.</p>
-        </div>
-    </footer>
+    <footer>&copy; 2026 Maxime Coppola, MIT License. <a href="https://github.com/Max-Coppola/ToHostBridge/blob/main/PRIVACY.md">Privacy</a></footer>
 
     <script>
         // The Store button first opens a notice; the link in it goes to the Store
-        const storeButton = document.getElementById('store-button');
-        const storeNotice = document.getElementById('store-notice');
-
-        function showStoreNotice(show) {
-            storeNotice.classList.toggle('open', show);
-            storeButton.setAttribute('aria-expanded', show);
-        }
-
-        storeButton.addEventListener('click', (e) => {
+        const button = document.getElementById('store-button');
+        const notice = document.getElementById('store-notice');
+        const show = (on) => {
+            notice.classList.toggle('open', on);
+            button.setAttribute('aria-expanded', on);
+        };
+        button.addEventListener('click', (e) => {
             e.preventDefault();
-            showStoreNotice(!storeNotice.classList.contains('open'));
+            show(!notice.classList.contains('open'));
         });
-        document.addEventListener('click', (e) => {
-            if (!e.target.closest('.store')) showStoreNotice(false);
-        });
-        document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') showStoreNotice(false);
-        });
+        document.addEventListener('click', (e) => { if (!e.target.closest('.store')) show(false); });
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') show(false); });
 
-        const track = document.getElementById('slider-track');
-        const slides = document.querySelectorAll('.slide');
-        const dots = document.querySelectorAll('.dot');
-        const nextBtn = document.querySelector('.next-btn');
-        const prevBtn = document.querySelector('.prev-btn');
-        let index = 0;
-        const totalSlides = slides.length;
-
-        function updateSlider() {
-            track.style.transform = `translateX(-${index * 100}%)`;
-            dots.forEach((dot, i) => dot.classList.toggle('active', i === index));
+        // Show a screenshot larger; a click anywhere or Esc closes it
+        const viewer = document.getElementById('viewer');
+        const pictures = viewer.querySelectorAll('img');
+        if (viewer.showModal) {
+            document.querySelectorAll('.shots a').forEach((link, chosen) => link.addEventListener('click', (e) => {
+                if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+                e.preventDefault();
+                pictures.forEach((picture, i) => { picture.hidden = i !== chosen; });
+                viewer.showModal();
+            }));
+            viewer.addEventListener('click', () => viewer.close());
         }
 
-        nextBtn.addEventListener('click', () => {
-            index = (index + 1) % totalSlides;
-            updateSlider();
-        });
-
-        prevBtn.addEventListener('click', () => {
-            index = (index - 1 + totalSlides) % totalSlides;
-            updateSlider();
-        });
-
-        dots.forEach((dot, i) => {
-            dot.addEventListener('click', () => {
-                index = i;
-                updateSlider();
-            });
-        });
+        // Play the chosen video in the large player
+        const player = document.getElementById('player');
+        const videos = document.querySelectorAll('[data-video]');
+        videos.forEach((link) => link.addEventListener('click', (e) => {
+            if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+            e.preventDefault();
+            videos.forEach((other) => other.removeAttribute('aria-current'));
+            link.setAttribute('aria-current', 'true');
+            player.title = link.textContent;
+            player.src = `https://www.youtube.com/embed/${link.dataset.video}?autoplay=1`;
+        }));
     </script>
 </body>
 
