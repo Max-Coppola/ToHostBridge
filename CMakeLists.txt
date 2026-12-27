@@ -7,6 +7,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED True)
 # Statically link MSVC runtime (/MT instead of /MD) to avoid dynamic dependency on win-8 only MSVCP140.dll
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+# Keep the build folder path out of the exe
+add_compile_definitions(WINRT_NO_SOURCE_LOCATION)
+add_link_options(/PDBALTPATH:%_PDB%)
+
 # x64: Windows MIDI Services + WinMM backends, Windows 10/11.
 # x86: WinMM backends only (sbvmidi or the user's own cable), Windows Vista SP2 and later.
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
