@@ -4,7 +4,10 @@ build_test/
 releases/
 bin/
 obj/
-msix/
+# MSIX: only the manifest and logos are tracked (see make_msix.ps1)
+msix/*
+!msix/Package.appxmanifest
+!msix/Assets/
 .vs/
 packages/
 nuget.exe
@@ -18,10 +21,11 @@ nuget.exe
 *.ilk
 *.exp
 *.lib
-*.ps1
+*.obj
 *.vbs
 *.msix
 *.txt
+!CMakeLists.txt
 
 # Assets
 app.png
@@ -36,6 +40,9 @@ build_msix_verbose.log
 .cache/
 out/
 
+
+# One-off local scripts
+refactor.ps1
 
 # Local development test tools
 test_tool/
@@ -56,10 +63,11 @@ STORE_SUBMISSION.md
 # MSIX Signing
 gen_cert.ps1
 *.pfx
- 
-gen_cert.ps1
-*.pfx
 
 # WiX temporary files
 *.wixobj
 *.wixpdb
+
+# Per-architecture build folders
+build-x64/
+build-x86/

@@ -1,59 +1,100 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- Build with make_msi.ps1 (-Arch x64 or x86). Arch selects the files and the cable choices. -->
+<?ifndef Arch ?><?define Arch = "x64" ?><?endif ?>
+<?if $(var.Arch) = "x64" ?>
+    <?define Win64 = "yes" ?>
+    <?define BuildDir = "build-x64\Release" ?>
+<?else ?>
+    <?define Win64 = "no" ?>
+    <?define BuildDir = "build-x86\Release" ?>
+<?endif ?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-    <Product Id="*" Name="ToHost Bridge" Language="1033" Version="1.3.2" Manufacturer="Max Coppola" UpgradeCode="{5D8A3B2C-1F4D-4E5A-9B6C-8E7D9F0A1B2C}">
-        <Package InstallerVersion="300" Compressed="yes" InstallScope="perUser" Platform="x64" />
+    <Product Id="*" Name="ToHost Bridge" Language="1033" Version="2.1.0.0" Manufacturer="Max Coppola" UpgradeCode="{5D8A3B2C-1F4D-4E5A-9B6C-8E7D9F0A1B2C}">
+        <Package InstallerVersion="300" Compressed="yes" InstallScope="perUser" Platform="$(var.Arch)" />
 
         <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." AllowSameVersionUpgrades="yes" />
         <MediaTemplate EmbedCab="yes" />
 
+<?if $(var.Arch) = "x64" ?>
         <Property Id="ALLUSERS" Value="2" />
         <Property Id="MSIINSTALLPERUSER" Value="1" />
-        <Property Id="WIXUI_INSTALLDIR" Value="ToHostBridge_Folder" />
+<?else ?>
+        <!-- Vista does not know MSIINSTALLPERUSER and would install for all users. InstallScope is enough. -->
+<?endif ?>
+        <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+        <!-- An update suggests the folder of the last install. The name has to be in capitals:
+             Windows Installer drops other properties when it goes from the dialogs to installing. -->
+        <Property Id="INSTALLFOLDER" Secure="yes">
+            <RegistrySearch Id="InstallFolderSearch" Root="HKCU" Key="Software\MaxCoppola\ToHostBridge" Name="InstallFolder" Type="raw" />
+        </Property>
+
+        <!-- Virtual MIDI cable picked on MidiCableDlg. Matches MidiBackend in VirtualMidi.h:
+             0 = automatic, 1 = Windows MIDI Services, 2 = sbvmidi, 3 = the user's own cable.
+             The app uses it until the user changes the cable in Settings. -->
+        <!-- Set when the user leaves MidiCableDlg with Next. The app re-applies MIDI_BACKEND
+             whenever this stamp changes, so a reinstall with a new choice takes effect.
+             Installs that skip the dialog keep "none" and leave the app's setting alone. -->
+        <Property Id="CABLE_STAMP" Value="none" Secure="yes" />
+<?if $(var.Arch) = "x64" ?>
+        <Property Id="MIDI_BACKEND" Value="0" Secure="yes">
+            <!-- The cable the app uses now, so that clicking through an update keeps it -->
+            <RegistrySearch Id="CurrentBackendSearch" Root="HKCU" Key="Software\MaxCoppola\ToHostBridge" Name="CurrentBackend" Type="raw" />
+        </Property>
+<?else ?>
+        <Property Id="MIDI_BACKEND" Value="2" Secure="yes">
+            <RegistrySearch Id="CurrentBackendSearch" Root="HKCU" Key="Software\MaxCoppola\ToHostBridge" Name="CurrentBackend" Type="raw" />
+        </Property>
+        <!-- This version has no Windows MIDI Services -->
+        <SetProperty Id="MIDI_BACKEND" Value="2" After="AppSearch" Sequence="first">MIDI_BACKEND = "0" OR MIDI_BACKEND = "1"</SetProperty>
+<?endif ?>
+
+        <!-- Windows MIDI Services needs Windows 11 25H2 (build 26200). VersionNT cannot tell Windows 10 from 11. -->
+        <Property Id="WINBUILD" Value="0">
+            <RegistrySearch Id="WinBuildSearch" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Type="raw" Win64="$(var.Win64)" />
+        </Property>
+
+<?if $(var.Arch) = "x64" ?>
+        <Condition Message="This version needs Windows 10 or 11. On Windows 7 or 8, use the x86 installer.">Installed OR WINBUILD &gt;= 10240</Condition>
+<?endif ?>
 
         <Icon Id="app.ico" SourceFile="app.ico" />
         <Property Id="ARPPRODUCTICON" Value="app.ico" />
 
-        <!-- MIDI Services Check -->
-        <Property Id="WMS_APP_FOUND" Secure="yes">
-            <DirectorySearch Id="CheckProgFiles64" Path="[ProgramFiles64Folder]">
-                <DirectorySearch Id="CheckWMS" Path="Windows MIDI Services">
-                    <DirectorySearch Id="CheckTools" Path="Tools">
-                        <DirectorySearch Id="CheckSettings" Path="Settings">
-                            <FileSearch Id="CheckMidiSettings" Name="MidiSettings.exe" />
-                        </DirectorySearch>
-                    </DirectorySearch>
-                </DirectorySearch>
-            </DirectorySearch>
-        </Property>
-
-        <Property Id="WMS_SERVICE_FOUND" Secure="yes">
-            <RegistrySearch Id="CheckMidiSrvReg" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\MidiSrv" Name="Start" Type="raw" Win64="yes" />
-        </Property>
-
         <Directory Id="TARGETDIR" Name="SourceDir">
             <Directory Id="LocalAppDataFolder">
-                <Directory Id="ToHostBridge_Folder" Name="ToHost Bridge" />
+                <Directory Id="INSTALLFOLDER" Name="ToHost Bridge" />
             </Directory>
             <Directory Id="DesktopFolder" Name="Desktop" />
         </Directory>
 
-        <DirectoryRef Id="ToHostBridge_Folder">
-            <Component Id="MainExecutable" Guid="{A1B2C3D4-E5F6-4A5B-9C6D-8E7D9F0A1B2C}">
+        <DirectoryRef Id="INSTALLFOLDER">
+            <Component Id="MainExecutable" Guid="{A1B2C3D4-E5F6-4A5B-9C6D-8E7D9F0A1B2C}" Win64="$(var.Win64)">
                 <RegistryValue Root="HKCU" Key="Software\MaxCoppola\ToHostBridge" Name="installed" Type="integer" Value="1" KeyPath="yes" />
-                <File Id="ToHostBridgeEXE" Source="build\Release\ToHostBridge.exe" Checksum="yes" />
+                <RegistryValue Root="HKCU" Key="Software\MaxCoppola\ToHostBridge" Name="MidiBackend" Type="integer" Value="[MIDI_BACKEND]" />
+                <RegistryValue Root="HKCU" Key="Software\MaxCoppola\ToHostBridge" Name="CableChoiceStamp" Type="string" Value="[CABLE_STAMP]" />
+                <RegistryValue Root="HKCU" Key="Software\MaxCoppola\ToHostBridge" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" />
+                <File Id="ToHostBridgeEXE" Source="$(var.BuildDir)\ToHostBridge.exe" Checksum="yes" />
+<?if $(var.Arch) = "x64" ?>
+                <!-- Windows MIDI Services API, used only where Windows does not have its own copy -->
+                <File Id="Midi2DLL" Source="$(var.BuildDir)\Windows.Devices.Midi2.dll" Checksum="yes" />
+                <File Id="Midi2PRI" Source="$(var.BuildDir)\Windows.Devices.Midi2.pri" />
+<?else ?>
+                <!-- Windows Vista and 7 may not have the shader compiler Dear ImGui's DirectX 11 backend needs -->
+                <File Id="D3DCOMPILER" Source="$(var.BuildDir)\d3dcompiler_47.dll" Checksum="yes" />
+<?endif ?>
                 <RemoveFolder Id="ToHostBridge_Folder_Remove" On="uninstall" />
             </Component>
         </DirectoryRef>
 
         <DirectoryRef Id="DesktopFolder">
-            <Component Id="DesktopShortcut" Guid="{B2C3D4E5-F6A7-4B6C-9D7E-8F8D9A0B1C2D}">
+            <Component Id="DesktopShortcut" Guid="{B2C3D4E5-F6A7-4B6C-9D7E-8F8D9A0B1C2D}" Win64="$(var.Win64)">
                 <Condition>INSTALL_SHORTCUT = 1</Condition>
                 <RegistryValue Root="HKCU" Key="Software\MaxCoppola\ToHostBridge" Name="desktopShortcut" Type="integer" Value="1" KeyPath="yes" />
                 <Shortcut Id="ApplicationDesktopShortcut"
                           Name="ToHost Bridge"
                           Description="Bridges MIDI to Yamaha Serial TO HOST"
-                          Target="[ToHostBridge_Folder]ToHostBridge.exe"
-                          WorkingDirectory="ToHostBridge_Folder"
+                          Target="[INSTALLFOLDER]ToHostBridge.exe"
+                          WorkingDirectory="INSTALLFOLDER"
                           Icon="app.ico" />
                 <RemoveFolder Id="RemoveDesktopFolder" On="uninstall" />
             </Component>
@@ -65,11 +106,12 @@
         </Feature>
 
         <Property Id="INSTALL_SHORTCUT" Value="1" />
+        <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
 
         <UI>
             <UIRef Id="WixUI_InstallDir" />
-            
-            <Dialog Id="WmsCheckDlg" Width="370" Height="270" Title="Windows MIDI Services Required">
+
+            <Dialog Id="MidiCableDlg" Width="370" Height="270" Title="Virtual MIDI cable">
                 <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="Next" />
                 <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="Back" />
                 <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
@@ -79,13 +121,62 @@
                 <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
                 <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
                 <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
-                <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Windows MIDI Services Dependency" />
-                
-                <Control Id="Text1" Type="Text" X="25" Y="60" Width="320" Height="45" Text="ToHost Bridge requires the Microsoft Windows MIDI Services (WMS) to function correctly. This provides the virtual MIDI ports and MIDI 2.0 capabilities needed to bridge your hardware." />
-                <Control Id="Text2" Type="Text" X="25" Y="110" Width="320" Height="30" Text="If you haven't installed it yet, please download and install the 'Runtime and Tools' package from the Microsoft MIDI page." />
-                
-                <Control Id="DownloadButton" Type="PushButton" X="25" Y="145" Width="180" Height="17" Text="Download Windows MIDI Services">
-                    <Publish Event="DoAction" Value="OpenWmsDownload">1</Publish>
+                <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Virtual MIDI cable" />
+                <Control Id="Description" Type="Text" X="25" Y="23" Width="320" Height="15" Transparent="yes" NoPrefix="yes" Text="Your music software talks to the synth through virtual MIDI ports." />
+
+                <Control Id="Intro" Type="Text" X="25" Y="52" Width="320" Height="20" NoPrefix="yes" Text="Choose where those ports come from. You can change this later in Settings." />
+<?if $(var.Arch) = "x64" ?>
+                <Control Id="CableChoice" Type="RadioButtonGroup" X="25" Y="76" Width="330" Height="88" Property="MIDI_BACKEND">
+                    <RadioButtonGroup Property="MIDI_BACKEND">
+                        <RadioButton Value="0" X="0" Y="0" Width="330" Height="18" Text="Automatic: Windows MIDI Services if available, otherwise sbvmidi" />
+                        <RadioButton Value="1" X="0" Y="22" Width="330" Height="18" Text="Windows MIDI Services (built into Windows 11 25H2 and later)" />
+                        <RadioButton Value="2" X="0" Y="44" Width="330" Height="18" Text="sbvmidi by Springbeats (free download)" />
+                        <RadioButton Value="3" X="0" Y="66" Width="330" Height="18" Text="My own virtual MIDI cable, install nothing" />
+                    </RadioButtonGroup>
+                </Control>
+<?else ?>
+                <Control Id="CableChoice" Type="RadioButtonGroup" X="25" Y="76" Width="330" Height="66" Property="MIDI_BACKEND">
+                    <RadioButtonGroup Property="MIDI_BACKEND">
+                        <RadioButton Value="2" X="0" Y="0" Width="330" Height="18" Text="sbvmidi by Springbeats (free download)" />
+                        <RadioButton Value="3" X="0" Y="22" Width="330" Height="18" Text="My own virtual MIDI cable, install nothing" />
+                    </RadioButtonGroup>
+                </Control>
+<?endif ?>
+
+                <Control Id="WmsHelp" Type="Text" X="25" Y="172" Width="320" Height="30" NoPrefix="yes" Text="Needs Windows 11 25H2 or later. ToHost Bridge creates the ports itself. On older Windows, use sbvmidi.">
+                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "1" OR WINBUILD &lt; 26200</Condition>
+                    <Condition Action="show">MIDI_BACKEND = "1" AND WINBUILD &gt;= 26200</Condition>
+                </Control>
+                <Control Id="WmsTooOld" Type="Text" X="25" Y="172" Width="320" Height="30" NoPrefix="yes" Hidden="yes" Text="Windows MIDI Services needs Windows 11 25H2 or later. On this PC, choose sbvmidi or your own cable.">
+                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "1" OR WINBUILD &gt;= 26200</Condition>
+                    <Condition Action="show">MIDI_BACKEND = "1" AND WINBUILD &lt; 26200</Condition>
+                </Control>
+                <Control Id="WmsButton" Type="PushButton" X="25" Y="206" Width="150" Height="17" Text="About Windows MIDI Services">
+                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "1"</Condition>
+                    <Condition Action="show">MIDI_BACKEND = "1"</Condition>
+                    <Publish Property="WixShellExecTarget" Value="https://aka.ms/midi">1</Publish>
+                    <Publish Event="DoAction" Value="OpenUrl">1</Publish>
+                </Control>
+
+                <Control Id="SbvHelp" Type="Text" X="25" Y="172" Width="320" Height="30" NoPrefix="yes" Text="Install sbvmidi from the Springbeats website. ToHost Bridge finds its ports by itself.">
+                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "2"</Condition>
+                    <Condition Action="show">MIDI_BACKEND = "2"</Condition>
+                </Control>
+                <Control Id="SbvButton" Type="PushButton" X="25" Y="206" Width="150" Height="17" Text="Download sbvmidi">
+                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "2"</Condition>
+                    <Condition Action="show">MIDI_BACKEND = "2"</Condition>
+                    <Publish Property="WixShellExecTarget" Value="https://springbeats.com/sbvmidi/">1</Publish>
+                    <Publish Event="DoAction" Value="OpenUrl">1</Publish>
+                </Control>
+
+                <Control Id="OwnHelp" Type="Text" X="25" Y="172" Width="320" Height="40" NoPrefix="yes" Text="After setup, open Settings in ToHost Bridge and pick your cable's ports.">
+                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "3"</Condition>
+                    <Condition Action="show">MIDI_BACKEND = "3"</Condition>
+                </Control>
+
+                <Control Id="AutoHelp" Type="Text" X="25" Y="172" Width="320" Height="40" NoPrefix="yes" Text="ToHost Bridge uses Windows MIDI Services when Windows has it and sbvmidi otherwise.">
+                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "0"</Condition>
+                    <Condition Action="show">MIDI_BACKEND = "0"</Condition>
                 </Control>
             </Dialog>
 
@@ -96,7 +187,7 @@
                     <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
                 </Control>
 
-                <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Please select the installation options for ToHost Bridge." />
+                <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose your options." />
                 <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Installation Options" />
                 <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
                 <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
@@ -106,23 +197,25 @@
             </Dialog>
 
             <!-- MANDATORY Navigation sequence overrides -->
-            <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="WmsCheckDlg" Order="10">1</Publish>
-            <Publish Dialog="WmsCheckDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" Order="10">1</Publish>
-            <Publish Dialog="WmsCheckDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="10">1</Publish>
-            <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WmsCheckDlg" Order="10">1</Publish>
+            <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="MidiCableDlg" Order="10">1</Publish>
+            <Publish Dialog="MidiCableDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" Order="10">1</Publish>
+            <Publish Dialog="MidiCableDlg" Control="Next" Property="CABLE_STAMP" Value="[Date] [Time]" Order="1">1</Publish>
+            <Publish Dialog="MidiCableDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="10">MIDI_BACKEND &lt;&gt; "1" OR WINBUILD &gt;= 26200</Publish>
+            <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="MidiCableDlg" Order="10">1</Publish>
             <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Order="10">WIXUI_INSTALLDIR_VALID="1"</Publish>
             <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg">1</Publish>
             <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
             <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="5">NOT Installed</Publish>
 
-            <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed</Publish>
+            <Publish Dialog="ExitDialog" Control="Finish" Property="WixShellExecTarget" Value="[#ToHostBridgeEXE]" Order="1">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed</Publish>
+            <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication" Order="2">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed</Publish>
         </UI>
-        
+
         <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch ToHost Bridge" />
         <Property Id="WixShellExecTarget" Value="[#ToHostBridgeEXE]" />
-        
-        <Binary Id="LaunchUrlScript" SourceFile="launch_url.vbs" />
-        <CustomAction Id="OpenWmsDownload" BinaryKey="LaunchUrlScript" VBScriptCall="" Execute="immediate" Return="check" />
+
+        <!-- Opens WixShellExecTarget (a web page or the app). No VBScript: it is being removed from Windows. -->
+        <CustomAction Id="OpenUrl" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
         <CustomAction Id="LaunchApplication" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" />
 
     </Product>

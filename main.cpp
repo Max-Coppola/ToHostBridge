@@ -1,847 +1,428 @@
-// Dear ImGui: standalone example application for Windows API + DirectX 11
+#define NOMINMAX
+// Dear ImGui: standalone application for Windows API + DirectX 11
 #include "imgui.h"
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx11.h"
 #include <d3d11.h>
 #include <tchar.h>
+#include <shellapi.h>
 
-#include <iostream>
 #include <string>
 #include <vector>
 #include <memory>
-#include <mutex>
-#include <deque>
-#include <sstream>
-#include <iomanip>
 #include <chrono>
-#include <condition_variable>
-#include <unordered_set>
+#include <thread>
+#include <atomic>
+#include <cmath>
+#include <algorithm>
+
+#include "AppConfig.h"
+#include "Logger.h"
+#include "MidiEngine.h"
+#include "TextRender.h"
+#include "WinMmMidiPort.h"
+
+// Forward declaration of IInitializeWithWindow for WinRT Store API
+MIDL_INTERFACE("3E68D4BD-7135-4D10-8018-9FB6D9F33FA1")
+IInitializeWithWindow : public IUnknown {
+public:
+    virtual HRESULT STDMETHODCALLTYPE Initialize(HWND hwnd) = 0;
+};
 
 #include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.ApplicationModel.h>
-#include <winrt/Windows.Services.Store.h>
 #include <winrt/Windows.Foundation.Collections.h>
-#include <shobjidl.h> // For IInitializeWithWindow
-#include <winmidi/init/Microsoft.Windows.Devices.Midi2.Initialization.hpp>
-#include <winrt/Microsoft.Windows.Devices.Midi2.Endpoints.Virtual.h>
-
-#include "SerialPort.h"
-#include "VirtualMidiPort.h"
-
-void SendToSerial(int portIdx, const std::vector<uint8_t>& data);
-
-#include <shellapi.h>
-#include <shlobj.h>
-#include <appmodel.h>
+#include <winrt/Windows.Services.Store.h>
 
 #define WM_TRAYICON (WM_APP + 1)
 #define IDI_ICON1 101
-NOTIFYICONDATAW g_nid = {};
 
-// Global config
-bool g_reduceToTray  = false;
-bool g_transmitSync  = true;
-std::atomic<bool> g_isShuttingDown{false};
-std::atomic<bool> g_cleanupStarted{false};
-std::atomic<bool> g_autoStartAttempted{false};
-std::atomic<bool> g_readyToExit{false};
-std::string g_shutdownSubStatus = "";
-struct ShutdownTask { std::string name; std::string status; };
-std::vector<ShutdownTask> g_shutdownTasks;
-std::mutex g_shutdownMutex;
+namespace {
+    NOTIFYICONDATAW g_nid = {};
+    std::atomic<bool> g_isShuttingDown{ false };
+    std::atomic<bool> g_cleanupStarted{ false };
+    std::atomic<bool> g_readyToExit{ false };
+    std::atomic<bool> g_stuckAtExit{ false }; // a hung MIDI service or driver kept Shutdown from finishing
+    // Set by a connect thread; the UI thread saves the settings (ImGui is not thread-safe)
+    std::atomic<bool> g_saveAfterConnect{ false };
 
-std::atomic<bool> g_isManualStopping{false};
-std::vector<ShutdownTask> g_manualStopTasks;
+    std::atomic<bool> g_updateAvailable{ false };
+    bool g_mockUpdate = false;
 
-// Store Update State
-bool g_updateAvailable = false;
-bool g_isUpdating = false;
-winrt::Windows::Foundation::Collections::IVectorView<winrt::Windows::Services::Store::StorePackageUpdate> g_availableUpdates{ nullptr };
-bool g_mockUpdate = false;
+    HANDLE g_hInstanceMutex = NULL;
+    // Set on the window once it is closing, for a second copy started meanwhile
+    constexpr wchar_t CLOSING_PROP[] = L"ToHostBridgeClosing";
+    ImFont* g_boldFont = nullptr;
+    float g_mainScale = 1.0f; // for WndProc
 
-// Data
-static ID3D11Device*            g_pd3dDevice = nullptr;
-static ID3D11DeviceContext*     g_pd3dDeviceContext = nullptr;
-static IDXGISwapChain*          g_pSwapChain = nullptr;
-static bool                     g_SwapChainOccluded = false;
-static UINT                     g_ResizeWidth = 0, g_ResizeHeight = 0;
-static ID3D11RenderTargetView*  g_mainRenderTargetView = nullptr;
+    // At 100 % scaling. Every page fits without a scroll bar, except Settings with the user's
+    // own cable: the window grows while that is shown.
+    constexpr int WINDOW_W = 480, WINDOW_H = 394;
+    constexpr int MIN_WINDOW_W = 480, MIN_WINDOW_H = 340;
 
-// Forward declarations of helper functions
+    ID3D11Device*           g_pd3dDevice = nullptr;
+    ID3D11DeviceContext*    g_pd3dDeviceContext = nullptr;
+    IDXGISwapChain*         g_pSwapChain = nullptr;
+    bool                    g_SwapChainOccluded = false;
+    bool                    g_deviceLost = false;
+    UINT                    g_ResizeWidth = 0, g_ResizeHeight = 0;
+    ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
+}
+
 bool CreateDeviceD3D(HWND hWnd);
 void CleanupDeviceD3D();
 void CreateRenderTarget();
 void CleanupRenderTarget();
+bool RecreateDevice(HWND hWnd);
 LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
-
-// Application State
-std::shared_ptr<SerialPort> g_serialPort;
-std::shared_ptr<VirtualMidiPort> g_virtualPortIn;
-std::vector<std::shared_ptr<VirtualMidiPort>> g_virtualPortsOut;
-std::mutex g_midiPtrMutex;
-
-std::shared_ptr<SerialPort> GetSafeSerialPort() {
-    std::lock_guard<std::mutex> lock(g_midiPtrMutex);
-    return g_serialPort;
-}
-
-void ResetSafeSerialPort() {
-    std::shared_ptr<SerialPort> sp;
-    {
-        std::lock_guard<std::mutex> lock(g_midiPtrMutex);
-        sp = std::move(g_serialPort);
-        g_serialPort = nullptr;
-    } 
-}
-
-void SetSafeSerialPort(std::shared_ptr<SerialPort> sp) {
-    std::lock_guard<std::mutex> lock(g_midiPtrMutex);
-    g_serialPort = sp;
-}
-
-std::shared_ptr<VirtualMidiPort> GetSafeVirtualPortIn() {
-    std::lock_guard<std::mutex> lock(g_midiPtrMutex);
-    return g_virtualPortIn;
-}
-
-void SetSafeVirtualPortIn(std::shared_ptr<VirtualMidiPort> vp) {
-    std::lock_guard<std::mutex> lock(g_midiPtrMutex);
-    g_virtualPortIn = vp;
-}
-
-void ResetSafeVirtualPortIn() {
-    std::shared_ptr<VirtualMidiPort> vpi;
-    {
-        std::lock_guard<std::mutex> lock(g_midiPtrMutex);
-        vpi = std::move(g_virtualPortIn);
-        g_virtualPortIn = nullptr;
-    }
-}
-
-std::vector<std::shared_ptr<VirtualMidiPort>> GetSafeVirtualPortsOut() {
-    std::lock_guard<std::mutex> lock(g_midiPtrMutex);
-    return g_virtualPortsOut;
-}
-
-void ClearSafeVirtualPortsOut() {
-    std::vector<std::shared_ptr<VirtualMidiPort>> toClean;
-    {
-        std::lock_guard<std::mutex> lock(g_midiPtrMutex);
-        toClean = std::move(g_virtualPortsOut);
-        g_virtualPortsOut.clear();
-    }
-}
-
-void AddSafeVirtualPortOut(std::shared_ptr<VirtualMidiPort> vp) {
-    std::lock_guard<std::mutex> lock(g_midiPtrMutex);
-    g_virtualPortsOut.push_back(vp);
-}
-
-void ResetSafeVirtualPortsOutIndex(int i) {
-    std::shared_ptr<VirtualMidiPort> vp;
-    {
-        std::lock_guard<std::mutex> lock(g_midiPtrMutex);
-        if (i >= 0 && i < (int)g_virtualPortsOut.size()) {
-            vp = std::move(g_virtualPortsOut[i]);
-            g_virtualPortsOut[i] = nullptr;
-        }
-    }
-}
-
-// Serial write mutex + port running-status
-// g_lastSentPort == 0 means "no port selected yet" (force prefix on first write)
-std::mutex g_serialWriteMutex;
-std::atomic<int> g_lastSentPort{0};
-
-// Per-port enable flags (toggled via UI, read from callbacks)
-// Per-port enable flags (toggled via UI, read from callbacks)
-std::atomic<bool> g_portEnabled[5];
-// portInEnabled: controls COM -> virtual In (serial receive callback)
-std::atomic<bool> g_portInEnabled{true};
-std::string g_detectedSynth = "";
-bool showNames = true;
-std::atomic<bool> g_isConnecting{false};
-std::atomic<bool> g_autoGetSynthInfo{true};
-
-enum class MidiServiceStatus { INITIALIZING, AVAILABLE, UNAVAILABLE, NOT_RESPONDING };
-std::atomic<MidiServiceStatus> g_midiStatus{MidiServiceStatus::INITIALIZING};
-
-// Active Device Watcher Synchronization
-std::mutex g_creationMutex;
-std::condition_variable g_creationCv;
-std::unordered_set<std::wstring> g_arrivedDevices; // Stores DeviceId seen by watcher
-winrt::Microsoft::Windows::Devices::Midi2::MidiEndpointDeviceWatcher g_watcher{ nullptr };
-winrt::event_token g_watcherAddedToken;
-winrt::Microsoft::Windows::Devices::Midi2::MidiSession g_sharedMidiSession{ nullptr };
-std::unique_ptr<Microsoft::Windows::Devices::Midi2::Initialization::MidiDesktopAppSdkInitializer> g_midiSdkInitializer;
-std::chrono::steady_clock::time_point g_wmsConnectStartTime;
-std::atomic<bool> g_pendingMidiStart{ false };
-std::atomic<bool> g_autoStartTriggered{ false };
-
-// --- Pre-Registration State -------------------------------------------
-// Virtual MIDI devices are registered eagerly at MIDI service availability
-// time, so ConnectPort only needs to open connections (near-instant).
-std::mutex g_preRegMutex;
-std::vector<PreRegisteredVirtualDevice> g_preRegisteredPorts; // index 0-4 = Out 1-5, index 5 = In
-std::atomic<bool> g_preRegistrationDone{ false };
-// ----------------------------------------------------------------------
-
-void WaitForDeviceArrival(winrt::hstring deviceId, int timeoutMs = 2000) {
-    if (deviceId.empty()) return;
-    std::wstring id = deviceId.c_str();
-    std::unique_lock<std::mutex> lock(g_creationMutex);
-    bool success = g_creationCv.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&]() {
-        return g_arrivedDevices.find(id) != g_arrivedDevices.end();
-    });
-    if (!success) {
-        // Log timeout warning if needed
-    }
-}
-
-// Parallel version: waits until ALL supplied device IDs have arrived (or timeout).
-// Much faster than one sequential WaitForDeviceArrival per port because all
-// PnP notifications fire concurrently.
-void WaitForAllDevices(const std::vector<winrt::hstring>& ids, int timeoutMs = 2000) {
-    if (ids.empty()) return;
-    std::unique_lock<std::mutex> lock(g_creationMutex);
-    g_creationCv.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&]() {
-        return std::all_of(ids.begin(), ids.end(), [](const winrt::hstring& id) {
-            return !id.empty() && g_arrivedDevices.count(id.c_str()) > 0;
-        });
-    });
-}
-std::atomic<bool> midiAvailable{false};
-
-std::mutex g_synthNameOverlayMutex;
-bool g_waitingForIdentity = false;
-
-struct YamahaSynthIdentity {
-    uint8_t fMSB, fLSB, mMSB, mLSB;
-    const char* name;
-};
-
-const YamahaSynthIdentity g_xgSynthTable[] = {
-    {0x00, 0x41, 0x01, 0x02, "Yamaha MU128"},
-    {0x00, 0x41, 0x42, 0x03, "Yamaha MU128 V2"},
-    {0x00, 0x41, 0x01, 0x01, "Yamaha MU100"},
-    {0x00, 0x41, 0x02, 0x01, "Yamaha MU100R"},
-    {0x00, 0x41, 0x5A, 0x00, "Yamaha MU90"},
-    {0x00, 0x41, 0x5B, 0x00, "Yamaha MU90R"},
-    {0x00, 0x41, 0x4F, 0x00, "Yamaha MU80"},
-    {0x00, 0x41, 0x52, 0x00, "Yamaha MU50"},
-    {0x00, 0x41, 0x1B, 0x04, "Yamaha MU2000"},
-    {0x00, 0x41, 0x1C, 0x04, "Yamaha MU1000"},
-    {0x00, 0x41, 0x51, 0x03, "Yamaha MU15"},
-    {0x00, 0x41, 0x59, 0x00, "Yamaha MU10"},
-    {0x00, 0x41, 0x0C, 0x02, "Yamaha VL70-m"},
-    {0x00, 0x41, 0x10, 0x02, "Yamaha CS1x"},
-    {0x00, 0x41, 0x4F, 0x03, "Yamaha CS2x"},
-    {0x00, 0x41, 0x02, 0x55, "Yamaha QY70/QY100"},
-    {0x00, 0x41, 0x2D, 0x02, "Yamaha B2000"},
-    {0x00, 0x41, 0x48, 0x01, "Yamaha QS300"},
-    {0x00, 0x41, 0x4C, 0x01, "Yamaha B900"},
-    {0x00, 0x41, 0x6B, 0x01, "Yamaha CBX-K1XG"},
-    {0x00, 0x41, 0x7A, 0x01, "Yamaha SK1XG"},
-    {0x00, 0x43, 0x52, 0x14, "Yamaha Clavinova CVP-109"},
-    {0x00, 0x43, 0x51, 0x14, "Yamaha Clavinova CVP-107"},
-    {0x00, 0x43, 0x50, 0x14, "Yamaha Clavinova CVP-105"},
-    {0x00, 0x43, 0x4F, 0x14, "Yamaha Clavinova CVP-103"},
-    {0x00, 0x43, 0x0E, 0x0A, "Yamaha Clavinova CVP-98"},
-    {0x00, 0x43, 0x0A, 0x0A, "Yamaha Clavinova CVP-96"},
-    {0x00, 0x43, 0x08, 0x0A, "Yamaha Clavinova CVP-94"},
-    {0x00, 0x43, 0x06, 0x0A, "Yamaha Clavinova CVP-92"},
-    {0x00, 0x43, 0x3C, 0x14, "Yamaha Clavinova CLP-870"},
-    {0x00, 0x44, 0x5F, 0x14, "Yamaha PSR-9000"},
-    {0x00, 0x44, 0x64, 0x14, "Yamaha PSR-9000 Pro"},
-    {0x00, 0x44, 0x1C, 0x0A, "Yamaha PSR-8000"},
-    {0x00, 0x44, 0x5E, 0x14, "Yamaha PSR-740"},
-    {0x00, 0x44, 0x1A, 0x0A, "Yamaha PSR-730"},
-    {0x00, 0x44, 0x5D, 0x14, "Yamaha PSR-640"},
-    {0x00, 0x44, 0x19, 0x0A, "Yamaha PSR-630"},
-    {0x00, 0x44, 0x5C, 0x14, "Yamaha PSR-540"},
-    {0x00, 0x44, 0x18, 0x0A, "Yamaha PSR-530/B50"}
-};
-const int g_xgSynthTableSize = sizeof(g_xgSynthTable) / sizeof(YamahaSynthIdentity);
-// Bandwidth monitoring
-std::atomic<uint64_t> g_bytesSent{0};
-std::atomic<uint64_t> g_bytesReceived{0};
-float g_chargePercent = 0.0f;
-
-enum class LogSourceType {
-    APP_INFO,
-    COM_IN,
-    COM_IN_SYNC,
-    APP_OUT_1,
-    APP_OUT_2,
-    APP_OUT_3,
-    APP_OUT_4,
-    APP_OUT_5
-};
-static const int LOG_SOURCE_COUNT = 8;
-
-struct LogEntry {
-    LogSourceType source;
-    std::string timestamp; // "[HH:MM:SS.mmm] "
-    std::string text;      // body without timestamp
-    std::string cmdName;
-    bool isSync;
-    uint64_t seqNum;
-};
-
-std::mutex g_logMutex;
-// Per-source ring buffers ΓÇö each capped at g_maxLogLines independently
-std::deque<LogEntry> g_logBySource[LOG_SOURCE_COUNT];
-int g_maxLogLines = 500;
-uint64_t g_logSeq = 0;    // global sequence counter
-size_t g_logVersion = 0;  // incremented on every push
-
-void AddLog(LogSourceType source, const std::string& msg, bool isSync = false, const std::string& cmdName = "") {
-    auto now = std::chrono::system_clock::now();
-    auto in_time_t = std::chrono::system_clock::to_time_t(now);
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
-    
-    std::stringstream time_ss;
-    #pragma warning(disable: 4996)
-    time_ss << std::put_time(std::localtime(&in_time_t), "%H:%M:%S") << "." << std::setfill('0') << std::setw(3) << ms.count();
-    #pragma warning(default: 4996)
-    
-    std::string timeStr = "[" + time_ss.str() + "] ";
-
-    std::lock_guard<std::mutex> lock(g_logMutex);
-    int idx = (int)source;
-    g_logBySource[idx].push_back({source, timeStr, msg, cmdName, isSync, ++g_logSeq});
-    ++g_logVersion;
-    if ((int)g_logBySource[idx].size() > g_maxLogLines) {
-        g_logBySource[idx].pop_front();
-    }
-}
-
-std::string BytesToHex(const std::vector<uint8_t>& data) {
-    std::stringstream ss;
-    for (auto b : data) {
-        ss << std::hex << std::uppercase << std::setw(2) << std::setfill('0') << (int)b << " ";
-    }
-    return ss.str();
-}
-
-std::string GetMidiCommandName(const std::vector<uint8_t>& data) {
-    if (data.empty()) return "";
-    uint8_t st = data[0];
-    if (st >= 0xF8) {
-        switch(st) {
-            case 0xF8: return "(Clock)";
-            case 0xFA: return "(Start)";
-            case 0xFB: return "(Continue)";
-            case 0xFC: return "(Stop)";
-            case 0xFE: return "(Active Sensing)";
-            case 0xFF: return "(Reset)";
-            default: return "(Realtime)";
-        }
-    }
-    uint8_t cmd = st & 0xF0;
-    switch(cmd) {
-        case 0x80: return "(Note Off)";
-        case 0x90: return (data.size() > 2 && data[2] == 0) ? "(Note Off)" : "(Note On)";
-        case 0xA0: return "(Poly Aftertouch)";
-        case 0xB0: {
-            if (data.size() < 2) return "(CC)";
-            uint8_t cc = data[1];
-            switch(cc) {
-                case 0:  return "(Bank Select MSB)";
-                case 32: return "(Bank Select LSB)";
-                case 1:  return "(Modulation)";
-                case 7:  return "(Volume)";
-                case 10: return "(Pan)";
-                case 11: return "(Expression)";
-                case 64: return "(Sustain)";
-                case 120: return "(All Sound Off)";
-                case 121: return "(Reset All CC)";
-                case 123: return "(All Notes Off)";
-                default: return "(CC " + std::to_string(cc) + ")";
-            }
-        }
-        case 0xC0: return "(Program Change)";
-        case 0xD0: return "(Channel Aftertouch)";
-        case 0xE0: return "(Pitch Bend)";
-        case 0xF0: {
-            if (st == 0xF0) {
-                // Check common SysEx
-                if (data.size() >= 6 && data[1] == 0x7E && data[3] == 0x09 && data[4] == 0x01) return "(GM System On)";
-                if (data.size() >= 9 && data[1] == 0x43 && data[3] == 0x4C && data[6] == 0x7E) return "(XG System On)";
-                if (data.size() >= 9 && data[1] == 0x43 && data[3] == 0x4C && data[6] == 0x7D) return "(XG All Parameter Reset)";
-                return "(SysEx)";
-            }
-            return "";
-        }
-    }
-    return "";
-}
-
-std::vector<std::string> GetAvailableComPorts() {
-    std::vector<std::string> ports;
-    char path[5000];
-    for (int i = 1; i <= 255; i++) {
-        std::string comName = "COM" + std::to_string(i);
-        DWORD res = QueryDosDeviceA(comName.c_str(), path, sizeof(path));
-        if (res != 0) {
-            ports.push_back(comName);
-        }
-    }
-    return ports;
-}
-
-// Configuration persistence
-bool IsPackagedProcess() {
-    UINT32 length = 0;
-    LONG result = GetCurrentPackageFullName(&length, NULL);
-    return result == ERROR_INSUFFICIENT_BUFFER;
-}
-
-std::string GetIniPathDir() {
-    if (IsPackagedProcess()) {
-        PWSTR path = NULL;
-        if (SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, NULL, &path) == S_OK) {
-            std::wstring ws(path);
-            CoTaskMemFree(path);
-            std::string s(ws.begin(), ws.end());
-            s += "\\ToHostBridge";
-            CreateDirectoryA(s.c_str(), NULL);
-            return s;
-        }
-    }
-    char path[MAX_PATH];
-    GetModuleFileNameA(NULL, path, MAX_PATH);
-    std::string s(path);
-    return s.substr(0, s.find_last_of("\\/"));
-}
-
-std::string GetIniPath() {
-    return GetIniPathDir() + "\\settings.ini";
-}
-
-// Encode imgui ini string (replace newlines with '|') for single-line INI storage
-std::string EncodeIniData(const std::string& s) {
-    std::string out; out.reserve(s.size());
-    for (char c : s) out += (c == '\n') ? '|' : c;
-    return out;
-}
-std::string DecodeIniData(const std::string& s) {
-    std::string out; out.reserve(s.size());
-    for (char c : s) out += (c == '|') ? '\n' : c;
-    return out;
-}
-
-void SaveImguiIniToSettings() {
-    size_t sz = 0;
-    const char* raw = ImGui::SaveIniSettingsToMemory(&sz);
-    if (!raw || sz == 0) return;
-    std::string encoded = EncodeIniData(std::string(raw, sz));
-    WritePrivateProfileStringA("ImGui", "Layout", encoded.c_str(), GetIniPath().c_str());
-}
-
-void LoadImguiIniFromSettings() {
-    char buf[32768] = "";
-    if (GetPrivateProfileStringA("ImGui", "Layout", "", buf, sizeof(buf), GetIniPath().c_str()) > 0) {
-        std::string decoded = DecodeIniData(buf);
-        ImGui::LoadIniSettingsFromMemory(decoded.c_str(), decoded.size());
-    }
-}
-
-void SaveSettings(const std::string& comName, const std::string& baseName, bool autoStart, bool startWin, bool autoReconn, bool startTray, ImVec4 cSys, ImVec4 cIn, ImVec4* cOut, bool stayOnTop, bool startMinimized, bool lightUI) {
-    std::string ini = GetIniPath();
-    WritePrivateProfileStringA("General", "ComPortName", comName.c_str(), ini.c_str());
-    WritePrivateProfileStringA("General", "BaseName", baseName.c_str(), ini.c_str());
-    WritePrivateProfileStringA("General", "AutoStartVirtualMidi", autoStart ? "1" : "0", ini.c_str());
-    WritePrivateProfileStringA("General", "StartWithWindows", startWin ? "1" : "0", ini.c_str());
-    WritePrivateProfileStringA("General", "ReduceToTray", g_reduceToTray ? "1" : "0", ini.c_str());
-    WritePrivateProfileStringA("General", "AutoReconnect", autoReconn ? "1" : "0", ini.c_str());
-    WritePrivateProfileStringA("General", "StartToTray", startTray ? "1" : "0", ini.c_str());
-    WritePrivateProfileStringA("General", "MaxLogLines", std::to_string(g_maxLogLines).c_str(), ini.c_str());
-    WritePrivateProfileStringA("General", "TransmitSync", g_transmitSync ? "1" : "0", ini.c_str());
-    WritePrivateProfileStringA("General", "StayOnTop", stayOnTop ? "1" : "0", ini.c_str());
-    WritePrivateProfileStringA("General", "StartMinimized", startMinimized ? "1" : "0", ini.c_str());
-    WritePrivateProfileStringA("General", "LightUI", lightUI ? "1" : "0", ini.c_str());
-    WritePrivateProfileStringA("General", "AutoGetSynthInfo", g_autoGetSynthInfo.load() ? "1" : "0", ini.c_str());
-    WritePrivateProfileStringA("Ports", "PortInEnabled", g_portInEnabled.load() ? "1" : "0", ini.c_str());
-    for (int p = 0; p < 5; ++p)
-        WritePrivateProfileStringA("Ports", ("Port" + std::to_string(p+1) + "Enabled").c_str(), g_portEnabled[p].load() ? "1" : "0", ini.c_str());
-    // Save imgui layout
-    SaveImguiIniToSettings();
-
-    auto saveColor = [&](const char* key, ImVec4 c) {
-        char buf[64];
-        snprintf(buf, sizeof(buf), "%.2f,%.2f,%.2f,%.2f", c.x, c.y, c.z, c.w);
-        WritePrivateProfileStringA("Colors", key, buf, ini.c_str());
-    };
-    saveColor("ColSys", cSys);
-    saveColor("ColIn", cIn);
-    for (int i=0; i<5; i++) saveColor(("ColOut" + std::to_string(i+1)).c_str(), cOut[i]);
-}
-
-void LoadSettings(std::string& comName, char* baseName, bool& autoStart, bool& startWin, bool& autoReconn, bool& startTray, ImVec4& cSys, ImVec4& cIn, ImVec4* cOut, bool& stayOnTop, bool& startMinimized, bool& lightUI) {
-    std::string ini = GetIniPath();
-    char buf[128] = "";
-    GetPrivateProfileStringA("General", "ComPortName", "", buf, 128, ini.c_str());
-    comName = buf;
-    GetPrivateProfileStringA("General", "BaseName", "CBX", baseName, 128, ini.c_str());
-    autoStart = GetPrivateProfileIntA("General", "AutoStartVirtualMidi", 0, ini.c_str());
-    startWin = GetPrivateProfileIntA("General", "StartWithWindows", 0, ini.c_str());
-    g_reduceToTray = GetPrivateProfileIntA("General", "ReduceToTray", 0, ini.c_str());
-    autoReconn = GetPrivateProfileIntA("General", "AutoReconnect", 0, ini.c_str());
-    startTray = GetPrivateProfileIntA("General", "StartToTray", 0, ini.c_str());
-    g_maxLogLines = GetPrivateProfileIntA("General", "MaxLogLines", 500, ini.c_str());
-    if (g_maxLogLines < 100) g_maxLogLines = 100;
-    if (g_maxLogLines > 1000) g_maxLogLines = 1000;
-    g_transmitSync = GetPrivateProfileIntA("General", "TransmitSync", 1, ini.c_str());
-    stayOnTop     = GetPrivateProfileIntA("General", "StayOnTop", 0, ini.c_str()) != 0;
-    startMinimized = GetPrivateProfileIntA("General", "StartMinimized", 0, ini.c_str()) != 0;
-    lightUI       = GetPrivateProfileIntA("General", "LightUI", 0, ini.c_str()) != 0;
-    g_autoGetSynthInfo.store(GetPrivateProfileIntA("General", "AutoGetSynthInfo", 1, ini.c_str()) != 0);
-    g_portInEnabled.store(GetPrivateProfileIntA("Ports", "PortInEnabled", 1, ini.c_str()) != 0);
-    for (int p = 0; p < 5; ++p)
-        g_portEnabled[p].store(GetPrivateProfileIntA("Ports", ("Port" + std::to_string(p+1) + "Enabled").c_str(), (p < 4 ? 1 : 0), ini.c_str()) != 0);
-
-    auto loadColor = [&](const char* key, ImVec4 def) -> ImVec4 {
-        char buf[64];
-        if (GetPrivateProfileStringA("Colors", key, "", buf, 64, ini.c_str()) > 0) {
-            float r, g, b, a;
-            if (sscanf_s(buf, "%f,%f,%f,%f", &r, &g, &b, &a) == 4) return ImVec4(r,g,b,a);
-        }
-        return def;
-    };
-    cSys = loadColor("ColSys", ImVec4(0.6f, 0.6f, 0.6f, 1.0f));
-    cIn  = loadColor("ColIn", ImVec4(0.4f, 0.8f, 1.0f, 1.0f));
-    cOut[0] = loadColor("ColOut1", ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
-    cOut[1] = loadColor("ColOut2", ImVec4(1.0f, 0.8f, 0.4f, 1.0f));
-    cOut[2] = loadColor("ColOut3", ImVec4(0.4f, 1.0f, 0.4f, 1.0f));
-    cOut[3] = loadColor("ColOut4", ImVec4(0.8f, 0.4f, 1.0f, 1.0f));
-    cOut[4] = loadColor("ColOut5", ImVec4(0.4f, 1.0f, 1.0f, 1.0f));
-}
-
-void SetStartWithWindowsRegistry(bool enable) {
-    if (IsPackagedProcess()) {
-        try {
-            // For Store/MSIX, we use the StartupTask API instead of the Registry
-            auto task = winrt::Windows::ApplicationModel::StartupTask::GetAsync(L"ToHostBridgeStartup").get();
-            auto state = task.State();
-
-            if (enable) {
-                if (state != winrt::Windows::ApplicationModel::StartupTaskState::Enabled) {
-                    auto result = task.RequestEnableAsync().get();
-                    if (result == winrt::Windows::ApplicationModel::StartupTaskState::DisabledByUser) {
-                        AddLog(LogSourceType::APP_INFO, "[Startup] Task is DISABLED in Task Manager. Please enable it manually.");
-                    } else if (result == winrt::Windows::ApplicationModel::StartupTaskState::Enabled) {
-                        AddLog(LogSourceType::APP_INFO, "[Startup] Task enabled successfully.");
-                    } else {
-                        AddLog(LogSourceType::APP_INFO, "[Startup] Could not enable task. Status: " + std::to_string((int)result));
-                    }
-                }
-            } else {
-                task.Disable();
-                AddLog(LogSourceType::APP_INFO, "[Startup] Task disabled.");
-            }
-        } catch (...) {
-            // Log or ignore WinRT errors
-            AddLog(LogSourceType::APP_INFO, "Error setting Store startup task.");
-        }
-        return;
-    }
-
-    HKEY hKey;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
-        if (enable) {
-            char path[MAX_PATH];
-            GetModuleFileNameA(NULL, path, MAX_PATH);
-            RegSetValueExA(hKey, "ToHostBridge", 0, REG_SZ, (const BYTE*)path, (DWORD)(strlen(path) + 1));
-        } else {
-            RegDeleteValueA(hKey, "ToHostBridge");
-        }
-        RegCloseKey(hKey);
-    }
-}
-
-// Main code explicitly for Windows Subsystem
-bool IsPackaged() {
-    UINT32 length = 0;
-    LONG result = GetCurrentPackageFullName(&length, nullptr);
-    return result != APPMODEL_ERROR_NO_PACKAGE;
-}
 
 winrt::fire_and_forget CheckForUpdatesAsync(HWND hwnd) {
     if (g_mockUpdate) {
-        // Sleep a bit to simulate network delay
         std::this_thread::sleep_for(std::chrono::seconds(2));
-        g_updateAvailable = true;
+        g_updateAvailable.store(true);
         co_return;
     }
 
-    if (!IsPackaged()) co_return;
+    if (!AppConfigManager::IsPackagedProcess()) co_return;
 
     try {
         using namespace winrt::Windows::Services::Store;
         StoreContext context = StoreContext::GetDefault();
-        
-        // Associate the StoreContext with our app window (required for desktop apps)
         auto initializeWithWindow = context.as<IInitializeWithWindow>();
         initializeWithWindow->Initialize(hwnd);
 
         auto updates = co_await context.GetAppAndOptionalStorePackageUpdatesAsync();
         if (updates.Size() > 0) {
-            g_availableUpdates = updates;
-            g_updateAvailable = true;
+            g_updateAvailable.store(true);
         }
     } catch (...) {
-        // Silently fail to avoid crashing if Store service is unavailable or throwing
+        // Silently ignore if Store service is unavailable
     }
 }
 
-int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPWSTR lpCmdLine, _In_ int nCmdShow)
-{
-    auto g_appStartTime = std::chrono::steady_clock::now();
-    g_wmsConnectStartTime = std::chrono::steady_clock::time_point{}; // Initialize to 'epoch' (not started)
+// Colors for both themes, and a title bar to match
+static void ApplyTheme(HWND hwnd, bool light) {
+    if (light) ImGui::StyleColorsLight();
+    else ImGui::StyleColorsDark();
 
+    auto rgb = [](unsigned hex) {
+        return ImVec4(((hex >> 16) & 255) / 255.0f, ((hex >> 8) & 255) / 255.0f, (hex & 255) / 255.0f, 1.0f);
+    };
+    const ImVec4 back    = rgb(light ? 0xF5F6F8 : 0x1C1E24);
+    const ImVec4 panel   = rgb(light ? 0xFFFFFF : 0x15171B);
+    const ImVec4 field   = rgb(light ? 0xFFFFFF : 0x2A2D36);
+    const ImVec4 hover   = rgb(light ? 0xEAF1FB : 0x353944);
+    const ImVec4 line    = rgb(light ? 0xC9CED6 : 0x3A3E49);
+    const ImVec4 button  = rgb(light ? 0xDCE6F5 : 0x31405A);
+    const ImVec4 buttonH = rgb(light ? 0xC8DAF3 : 0x3D5173);
+    const ImVec4 accent  = rgb(light ? 0x2F6FCB : 0x5B9BF0);
 
+    ImVec4* c = ImGui::GetStyle().Colors;
+    c[ImGuiCol_Text] = rgb(light ? 0x20242B : 0xE6E8EC);
+    c[ImGuiCol_TextDisabled] = rgb(light ? 0x666D78 : 0x9299A6);
+    c[ImGuiCol_WindowBg] = back;
+    c[ImGuiCol_PopupBg] = rgb(light ? 0xFFFFFF : 0x24272F);
+    c[ImGuiCol_Border] = c[ImGuiCol_Separator] = line;
+    c[ImGuiCol_FrameBg] = field;
+    c[ImGuiCol_FrameBgHovered] = c[ImGuiCol_FrameBgActive] = hover;
+    c[ImGuiCol_CheckMark] = accent;
+    c[ImGuiCol_Button] = button;
+    c[ImGuiCol_ButtonHovered] = c[ImGuiCol_ButtonActive] = buttonH;
+    c[ImGuiCol_Header] = button;
+    c[ImGuiCol_HeaderHovered] = c[ImGuiCol_HeaderActive] = buttonH;
+    c[ImGuiCol_Tab] = back;
+    c[ImGuiCol_TabHovered] = hover;
+    c[ImGuiCol_TabSelected] = button;
+    c[ImGuiCol_TabSelectedOverline] = accent;
+    c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarBg] = panel;
 
-    // Parse command line for --mock-update
-    int argc;
+    // Dark title bar: Windows 10 2004 and later, ignored before that
+    static const auto setAttribute = reinterpret_cast<HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD)>(
+        reinterpret_cast<void*>(GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmSetWindowAttribute")));
+    if (setAttribute) {
+        const BOOL dark = !light;
+        setAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    }
+}
+
+static void SectionTitle(const char* text) {
+    ImGui::PushFont(g_boldFont);
+    ImGui::SeparatorText(text);
+    ImGui::PopFont();
+}
+
+// Out 1-7 and In as one row of on/off buttons
+template <typename Flags>
+static bool PortToggles(const char* id, Flags& outs, bool& in) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float gap = style.ItemInnerSpacing.x;
+    const float width = (ImGui::GetContentRegionAvail().x - 7 * gap) / 8.0f;
+    bool changed = false;
+    auto toggle = [&](const char* label, bool& on) {
+        ImGui::PushStyleColor(ImGuiCol_Button, on ? ImVec4(0.18f, 0.40f, 0.70f, 1.0f) : style.Colors[ImGuiCol_FrameBg]);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? ImVec4(0.24f, 0.48f, 0.80f, 1.0f) : style.Colors[ImGuiCol_FrameBgHovered]);
+        ImGui::PushStyleColor(ImGuiCol_Text, on ? ImVec4(1.0f, 1.0f, 1.0f, 1.0f) : style.Colors[ImGuiCol_TextDisabled]);
+        if (ImGui::Button(label, ImVec2(width, 24 * g_mainScale))) {
+            on = !on;
+            changed = true;
+        }
+        ImGui::PopStyleColor(3);
+    };
+    ImGui::PushID(id);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, style.FramePadding.y));
+    for (int i = 0; i < 7; ++i) {
+        toggle(("Out " + std::to_string(i + 1)).c_str(), outs[i]);
+        ImGui::SameLine(0, gap);
+    }
+    toggle("In", in);
+    ImGui::PopStyleVar();
+    ImGui::PopID();
+    return changed;
+}
+
+// Makes the window taller while Settings shows the port list for the user's own cable, and puts
+// the old height back afterwards. The top edge stays where it is.
+class WindowGrowth {
+public:
+    // contentH: height of that page, 0 while something else is shown. missingH: how much of it
+    // does not fit (negative: spare room).
+    void Update(HWND hwnd, int contentH, int missingH) {
+        if (::IsIconic(hwnd) || ::IsZoomed(hwnd) || !::IsWindowVisible(hwnd)) return;
+        RECT r;
+        ::GetWindowRect(hwnd, &r);
+        const int height = r.bottom - r.top;
+
+        // A height the user drags is theirs to keep, until the page needs another one
+        if (m_lastHeight != 0 && height != m_lastHeight) {
+            m_heightBefore = 0;
+            m_userSized = true;
+        }
+        if (contentH != m_contentH) m_userSized = false;
+        m_contentH = contentH;
+
+        int wanted = height;
+        if (contentH == 0) {
+            if (m_heightBefore != 0) wanted = m_heightBefore;
+            m_heightBefore = 0;
+        } else if (!m_userSized) {
+            if (m_heightBefore == 0) m_heightBefore = height;
+            MONITORINFO mi = { sizeof(mi) };
+            ::GetMonitorInfoW(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+            const int room = static_cast<int>(mi.rcWork.bottom - r.top);
+            wanted = (std::max)(m_heightBefore, (std::min)(height + missingH, room));
+        }
+        if (wanted != height) {
+            ::SetWindowPos(hwnd, nullptr, 0, 0, r.right - r.left, wanted, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            ::GetWindowRect(hwnd, &r);
+        }
+        m_lastHeight = r.bottom - r.top;
+    }
+
+private:
+    int m_heightBefore = 0; // 0 = not grown
+    int m_lastHeight = 0;
+    int m_contentH = 0;
+    bool m_userSized = false;
+};
+
+int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstance*/, _In_ LPWSTR /*lpCmdLine*/, _In_ int /*nCmdShow*/) {
+
+    // Check single instance
+    g_hInstanceMutex = CreateMutexW(NULL, TRUE, L"ToHostBridgeInstanceMutex");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND hExisting = FindWindowW(L"ToHostBridge", nullptr);
+        if (hExisting && !GetPropW(hExisting, CLOSING_PROP)) {
+            ShowWindow(hExisting, SW_RESTORE);
+            SetForegroundWindow(hExisting);
+            return 0;
+        }
+        // The other copy is hidden and still removing its ports: start once it is gone
+        DWORD wait = WaitForSingleObject(g_hInstanceMutex, 30000);
+        if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return 0;
+    }
+
+    // Windows 11 slows down programs without a visible window, and this one often runs in the tray
+    {
+        struct { ULONG version, controlMask, stateMask; } fullSpeed = { 1, 1 /* execution speed */, 0 };
+        using SetProcessInformationFn = BOOL(WINAPI*)(HANDLE, int, LPVOID, DWORD);
+        auto setInfo = reinterpret_cast<SetProcessInformationFn>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetProcessInformation"));
+        if (setInfo) setInfo(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &fullSpeed, sizeof(fullSpeed));
+    }
+
+    struct LogScope {
+        LogScope() { Logger::Start(); }
+        ~LogScope() { Logger::Stop(); }
+    } logScope;
+
+    // Parse command line arguments
+    int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
         for (int i = 0; i < argc; i++) {
             if (wcscmp(argv[i], L"--mock-update") == 0) {
                 g_mockUpdate = true;
+            } else if (wcscmp(argv[i], L"--log-file") == 0 && i + 1 < argc) {
+                char path[MAX_PATH] = "";
+                WideCharToMultiByte(CP_ACP, 0, argv[++i], -1, path, MAX_PATH, nullptr, nullptr);
+                Logger::OpenLogFile(path);
             }
         }
         LocalFree(argv);
     }
-    // 0. Startup Virtual Port Cleanup (To handle prior crashes)
-    VirtualMidiPort::RemoveStalePorts();
-    
-    HANDLE hMutex = CreateMutexW(NULL, TRUE, L"ToHostBridgeInstanceMutex");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        std::wcout << L"Error: Another instance of ToHost Bridge is already running (Mutex exists). Exiting." << std::endl;
-        HWND hExisting = FindWindowW(L"ToHostBridge", nullptr);
-        if (hExisting) {
-            ShowWindow(hExisting, SW_RESTORE);
-            SetForegroundWindow(hExisting);
-        }
-        return 0;
-    }
 
-    winrt::init_apartment();
-    
-    // Asynchronous MIDI Service Initialization with 15-second timeout
-    std::thread midiInitThread([]() {
+    // Initialize COM / WinRT
+    if (AppConfigManager::IsWindows10OrGreater()) {
         winrt::init_apartment();
-        g_midiSdkInitializer = std::make_unique<Microsoft::Windows::Devices::Midi2::Initialization::MidiDesktopAppSdkInitializer>();
-        bool sdkAvailable = g_midiSdkInitializer->InitializeSdkRuntime() && g_midiSdkInitializer->EnsureServiceAvailable();
-        
-        if (sdkAvailable) {
-            midiAvailable.store(true);
-            g_midiStatus.store(MidiServiceStatus::AVAILABLE);
-
-            try {
-                g_sharedMidiSession = winrt::Microsoft::Windows::Devices::Midi2::MidiSession::Create(L"ToHost Bridge Session");
-                g_wmsConnectStartTime = std::chrono::steady_clock::now();
-                AddLog(LogSourceType::APP_INFO, "Establishing WMS service connection...");
-            } catch (...) {
-                AddLog(LogSourceType::APP_INFO, "Failed to create shared MIDI session.");
-            }
-
-            // Setup and start the active device watcher
-            try {
-                using namespace winrt::Microsoft::Windows::Devices::Midi2;
-                g_watcher = MidiEndpointDeviceWatcher::Create();
-                if (g_watcher) {
-                    g_watcherAddedToken = g_watcher.Added([](MidiEndpointDeviceWatcher const&, MidiEndpointDeviceInformationAddedEventArgs const& args) {
-                        if (!args || !args.AddedDevice()) return;
-                        std::lock_guard<std::mutex> lock(g_creationMutex);
-                        g_arrivedDevices.insert(args.AddedDevice().EndpointDeviceId().c_str());
-                        g_creationCv.notify_all();
-                    });
-                    g_watcher.Start();
-                }
-            } catch (...) {
-                // If watcher fails, we'll fall back to timeout logic
-            }
-        } else {
-            midiAvailable.store(false);
-            g_midiStatus.store(MidiServiceStatus::UNAVAILABLE);
-        }
-    });
-    midiInitThread.detach();
-
-    // Wait for status change with timeout (on a separate thread)
-    std::thread([]() {
-        auto start = std::chrono::steady_clock::now();
-        while (g_midiStatus.load() == MidiServiceStatus::INITIALIZING) {
-            if (std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start).count() >= 15) {
-                g_midiStatus.store(MidiServiceStatus::NOT_RESPONDING);
-                midiAvailable.store(false);
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
-    }).detach();
-
+    } else {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    }
 
     ImGui_ImplWin32_EnableDpiAwareness();
     float main_scale = ImGui_ImplWin32_GetDpiScaleForMonitor(::MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
 
-    WNDCLASSEXW wc = { sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L, GetModuleHandle(nullptr), LoadIcon(hInstance, MAKEINTRESOURCE(IDI_ICON1)), nullptr, nullptr, nullptr, L"ToHostBridge", LoadIcon(hInstance, MAKEINTRESOURCE(IDI_ICON1)) };
-    ::RegisterClassExW(&wc);
-    // Adjusted window dimensions for bold headers and better spacing
-    HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"ToHost Bridge v1.3.2", WS_OVERLAPPEDWINDOW, 100, 100, (int)(530 * main_scale), (int)(430 * main_scale), nullptr, nullptr, wc.hInstance, nullptr);
+    g_mainScale = main_scale;
 
-    // Initial check for Microsoft Store updates
-    CheckForUpdatesAsync(hwnd);
+    // The size for the title bar and the tray; LoadIcon would give a scaled-down large one
+    const HICON smallIcon = static_cast<HICON>(::LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_ICON1), IMAGE_ICON,
+        ::GetSystemMetrics(SM_CXSMICON), ::GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+
+    WNDCLASSEXW wc = {
+        sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L,
+        GetModuleHandle(nullptr),
+        LoadIcon(hInstance, MAKEINTRESOURCE(IDI_ICON1)),
+        nullptr, nullptr, nullptr, L"ToHostBridge",
+        smallIcon
+    };
+    ::RegisterClassExW(&wc);
+
+    // Keep the whole window on small screens
+    RECT work = { 0, 0, 1920, 1040 };
+    ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    const int windowW = (std::min)(static_cast<int>(WINDOW_W * main_scale), static_cast<int>(work.right - work.left));
+    const int windowH = (std::min)(static_cast<int>(WINDOW_H * main_scale), static_cast<int>(work.bottom - work.top));
+    const int windowX = (std::min)(static_cast<int>(work.left) + 100, static_cast<int>(work.right) - windowW);
+    const int windowY = (std::min)(static_cast<int>(work.top) + 100, static_cast<int>(work.bottom) - windowH);
+
+    HWND hwnd = ::CreateWindowW(
+        wc.lpszClassName, L"ToHost Bridge v2.1.0", WS_OVERLAPPEDWINDOW,
+        windowX, windowY, windowW, windowH,
+        nullptr, nullptr, wc.hInstance, nullptr);
+
+    if (AppConfigManager::IsWindows10OrGreater()) {
+        CheckForUpdatesAsync(hwnd);
+    }
 
     g_nid.cbSize = sizeof(NOTIFYICONDATAW);
     g_nid.hWnd = hwnd;
     g_nid.uID = 1;
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAYICON;
-    g_nid.hIcon = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_ICON1));
+    g_nid.hIcon = smallIcon;
     wcscpy_s(g_nid.szTip, L"ToHost Bridge");
 
-    if (!CreateDeviceD3D(hwnd))
-    {
+    if (!CreateDeviceD3D(hwnd)) {
         CleanupDeviceD3D();
         ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
+        MessageBoxA(nullptr,
+            "ToHost Bridge needs DirectX 11, and this PC doesn't have it.\n\n"
+            "On Windows Vista SP2, install the Platform Update (KB971644).",
+            "ToHost Bridge - DirectX 11 Required", MB_OK | MB_ICONERROR);
         return 1;
     }
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO(); (void)io;
+    ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    io.IniFilename = nullptr; // we manage imgui layout inside settings.ini ourselves
-    
-    // Load system font: Bold Segoe UI for the entire interface (DPI-aware baked size)
-    float fontSize = 17.5f * main_scale;
-    if (auto* fontBold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", fontSize)) {
-        // Default bold font loaded
-    } else {
-        io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\arial.ttf", fontSize);
+    io.IniFilename = nullptr;
+
+    const float fontSize = std::round(18.0f * main_scale); // whole pixels keep the letters sharp
+    ImFontConfig fontConfig;
+    fontConfig.PixelSnapH = true;
+    fontConfig.OversampleH = 1;
+    auto loadFont = [&](const char* file, const char* fallback) {
+        ImFont* font = nullptr;
+        for (const char* path : { file, fallback, "C:\\Windows\\Fonts\\arialbd.ttf" }) {
+            if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) font = io.Fonts->AddFontFromFileTTF(path, fontSize, &fontConfig);
+            if (font) break;
+        }
+        return font ? font : io.Fonts->AddFontDefault();
+    };
+    // Only shown if Windows cannot draw the letters (see TextRender.h). Semibold, because
+    // regular Segoe UI is too thin with ImGui's smoothing; Vista has no semibold.
+    ImFont* mainFont = loadFont("C:\\Windows\\Fonts\\seguisb.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf");
+    g_boldFont = loadFont("C:\\Windows\\Fonts\\segoeuib.ttf", "C:\\Windows\\Fonts\\seguisb.ttf");
+
+    if (TextRender::Init(g_pd3dDevice)) {
+        TextRender::UseWindowsGlyphs(io.Fonts, mainFont, static_cast<int>(fontSize), false);
+        TextRender::UseWindowsGlyphs(io.Fonts, g_boldFont, static_cast<int>(fontSize), true);
     }
-    
-    ImGui::StyleColorsDark();
+    TextRender::BuildAtlas(io.Fonts);
+
     ImGuiStyle& style = ImGui::GetStyle();
+    style.WindowPadding = ImVec2(10, 8);
+    style.FramePadding = ImVec2(6, 2);
+    style.ItemSpacing = ImVec2(8, 4);
+    style.ItemInnerSpacing = ImVec2(6, 4);
+    style.WindowBorderSize = 0.0f;
+    style.FrameBorderSize = 1.0f;
+    style.FrameRounding = 4.0f;
+    style.ChildRounding = 5.0f;
+    style.PopupRounding = 5.0f;
+    style.TabRounding = 4.0f;
+    style.TabBarOverlineSize = 0.0f;
+    style.SeparatorTextBorderSize = 1.0f;
+    style.SeparatorTextPadding = ImVec2(0, 2);
     style.ScaleAllSizes(main_scale);
-    // style.FontScaleDpi = main_scale; // Disabling this as we baked the scale into the high-quality font loading above
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
 
-    ImVec4 clear_color = ImVec4(0.15f, 0.15f, 0.15f, 1.00f);
+    ImVec4 clear_color = ImVec4(0.11f, 0.12f, 0.14f, 1.00f);
 
-    // Dynamic COM Ports
-    std::vector<std::string> comPortsVec = GetAvailableComPorts();
+    AppConfig config;
+    AppConfigManager::BringSettingsFromDefaultFolder();
+    AppConfigManager::LoadSettings(config);
+    AppConfigManager::SetStartWithWindowsRegistry(config.startWithWindows);
+    AppConfigManager::LoadImguiIniFromSettings();
+
+    ApplyTheme(hwnd, config.lightUI);
+    if (config.stayOnTop) SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+
+    if (!AppConfigManager::HasSettings()) AppConfigManager::SaveSettings(config);
+
+    // Find the virtual MIDI cable in the background (Windows MIDI Services can be slow to start)
+    MidiEngine::Instance().InitDriverStatus(config);
+
+    // Device lists for the "own cable" pickers in Settings
+    std::vector<std::string> midiInDevices, midiOutDevices;
+    auto RefreshMidiDeviceLists = [&]() {
+        midiInDevices.clear();
+        midiOutDevices.clear();
+        for (auto& n : ListMidiInDevices())  if (!n.empty()) midiInDevices.push_back(n);
+        for (auto& n : ListMidiOutDevices()) if (!n.empty()) midiOutDevices.push_back(n);
+    };
+    if (config.midiBackend == MidiBackend::Custom) RefreshMidiDeviceLists();
+
+    std::vector<std::string> comPortsVec = AppConfigManager::GetAvailableComPorts();
     std::vector<const char*> comPorts;
     for (const auto& p : comPortsVec) comPorts.push_back(p.c_str());
-    std::string savedComName;
-    char baseNameBuf[128] = "CBX";
-    bool autoStartVirtualMidi = false;
-    bool startWithWindows = false;
-    bool autoReconnect = false;
-    bool startToTray = false;
-    bool stayOnTop = false;
-    bool startMinimized = false;
-    bool lightUI = false;
-    ImVec4 colSys, colIn, colOut[5]; // Corrected size to 5 ports
 
-    // Init port-enable flags to true for first 4 ports before LoadSettings (which may override)
-    for (int i = 0; i < 5; ++i) g_portEnabled[i].store(i < 4);
-
-    LoadSettings(savedComName, baseNameBuf, autoStartVirtualMidi, startWithWindows, autoReconnect, startToTray, colSys, colIn, colOut, stayOnTop, startMinimized, lightUI);
-    // Sync registry with loaded INI setting (especially important on first run after MSI install)
-    SetStartWithWindowsRegistry(startWithWindows);
-
-    // Load imgui layout AFTER LoadSettings so the INI file path is established
-    LoadImguiIniFromSettings();
-    if (lightUI)  ImGui::StyleColorsLight();
-    if (stayOnTop) SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-    
-    // Eagerly populate settings.ini on first boot
-    if (GetFileAttributesA(GetIniPath().c_str()) == INVALID_FILE_ATTRIBUTES) {
-        SaveSettings(savedComName, baseNameBuf, autoStartVirtualMidi, startWithWindows, autoReconnect, startToTray, colSys, colIn, colOut, stayOnTop, startMinimized, lightUI);
-    }
-
-    // --- Eager Pre-Registration Thread -----------------------------------
-    // Now that settings are loaded we know the base name and port enables.
-    // Pre-register all virtual MIDI devices in the background so the
-    // Windows MIDI Service can pipeline the PnP work while the UI loads.
-    // ConnectPort() will use these pre-registered devices for near-instant open.
-    {
-        std::string  preRegBaseName(baseNameBuf);
-        bool         preRegPortEnabled[5];
-        for (int i = 0; i < 5; ++i) preRegPortEnabled[i] = g_portEnabled[i].load();
-        bool         preRegInEnabled = g_portInEnabled.load();
-
-        std::thread([preRegBaseName, preRegPortEnabled, preRegInEnabled]() {
-            winrt::init_apartment();
-
-            // Wait until the MIDI service is available (or gives up)
-            auto waitStart = std::chrono::steady_clock::now();
-            while (g_midiStatus.load() == MidiServiceStatus::INITIALIZING) {
-                if (std::chrono::duration_cast<std::chrono::seconds>(
-                        std::chrono::steady_clock::now() - waitStart).count() >= 20) break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            }
-            // Also wait for the shared session to exist (created slightly after AVAILABLE is set)
-            waitStart = std::chrono::steady_clock::now();
-            while (!g_sharedMidiSession) {
-                if (std::chrono::duration_cast<std::chrono::seconds>(
-                        std::chrono::steady_clock::now() - waitStart).count() >= 5) break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            }
-
-            if (g_midiStatus.load() != MidiServiceStatus::AVAILABLE || !g_sharedMidiSession) {
-                AddLog(LogSourceType::APP_INFO, "[PreReg] Skipped: MIDI service not available.");
-                return;
-            }
-
-            std::wstring wBase(preRegBaseName.begin(), preRegBaseName.end());
-            std::vector<PreRegisteredVirtualDevice> regs(6); // 0-4 = Out 1-5, 5 = In
-
-            for (int i = 0; i < 5; ++i) {
-                if (!preRegPortEnabled[i]) { regs[i] = {}; continue; }
-                
-                std::wstring name = wBase + L" Out " + std::to_wstring(i + 1);
-                regs[i] = VirtualMidiPort::PreRegister(name);
-                AddLog(LogSourceType::APP_INFO,
-                    std::string("[PreReg] Out ") + std::to_string(i+1) +
-                    (regs[i].valid ? " OK" : " FAILED"));
-            }
-            if (preRegInEnabled) {
-                regs[5] = VirtualMidiPort::PreRegister(wBase + L" In");
-                AddLog(LogSourceType::APP_INFO,
-                    std::string("[PreReg] In ") + (regs[5].valid ? "OK" : "FAILED"));
-            }
-
-            {
-                std::lock_guard<std::mutex> lk(g_preRegMutex);
-                g_preRegisteredPorts = std::move(regs);
-            }
-            g_preRegistrationDone.store(true);
-            AddLog(LogSourceType::APP_INFO, "[PreReg] All endpoints pre-registered.");
-        }).detach();
-    }
-    // ---------------------------------------------------------------------
-    
     int selectedComPort = 0;
     bool foundSavedPort = false;
-    if (!savedComName.empty()) {
-        for (int i=0; i < (int)comPortsVec.size(); ++i) {
-            if (comPortsVec[i] == savedComName) {
+    // -1 = nothing selected: the saved port is not there, so the user has to pick one
+    if (!config.comPortName.empty()) selectedComPort = -1;
+    if (!config.comPortName.empty()) {
+        for (int i = 0; i < static_cast<int>(comPortsVec.size()); ++i) {
+            if (comPortsVec[i] == config.comPortName) {
                 selectedComPort = i;
                 foundSavedPort = true;
                 break;
             }
         }
     }
-    
-    // Auto start to system tray check
-    if (startToTray || startMinimized) {
+
+    if (config.startMinimized) {
         ::Shell_NotifyIconW(NIM_ADD, &g_nid);
         ::ShowWindow(hwnd, SW_HIDE);
     } else {
@@ -849,604 +430,219 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     }
     ::UpdateWindow(hwnd);
 
-    if (comPortsVec.size() > 0 && selectedComPort >= (int)comPortsVec.size()) selectedComPort = 0;
-
-    bool isConnected = false;
-    std::atomic<bool> connectionLost{false};
-    std::string activeComName = savedComName;
-    std::mutex connStatusMutex;
-    std::string connectionStatus = "";
-    
-    auto SetConnStatus = [&](const std::string& s) {
-        std::lock_guard<std::mutex> lock(connStatusMutex);
-        connectionStatus = s;
-    };
-    auto GetConnStatus = [&]() -> std::string {
-        std::lock_guard<std::mutex> lock(connStatusMutex);
-        return connectionStatus;
-    };
-
-    // Startup: if saved port not present yet, mark as waiting
-    if (autoStartVirtualMidi && !savedComName.empty() && !foundSavedPort) {
-        connectionLost.store(true);
-        activeComName = savedComName;
-        SetConnStatus("Waiting for " + savedComName + "...");
+    // Auto-start with the saved port unplugged: wait for that port rather than
+    // opening whatever port happens to be first in the list.
+    std::string waitingForPort;
+    if (config.autoStartVirtualMidi && !config.comPortName.empty() && !foundSavedPort) {
+        waitingForPort = config.comPortName;
+        MidiEngine::Instance().SetConnectionStatus("Waiting for " + config.comPortName + "...");
     }
 
-    // Filters
-    bool filterSys = true;
-    bool filterIn = true;
-    bool filterOut[5] = {true, true, true, true, true};
-    bool filterSync = true;
-    bool stopScroll = false;
+    // Filter and log snapshot state
+    FilterState filterState;
+    FilterState lastFilterState;
+    bool logPaused = false;
     bool showTimestamp = true;
-    size_t lastRenderedVersion = 0;
-
-    // Cached visible snapshot
-    std::vector<LogEntry> cachedSnapshot;
+    bool showNames = true;
     size_t snapshotLogVersion = SIZE_MAX;
-    bool stopScrollWasOn = false;
-    std::vector<LogEntry> frozenSnapshot; // snapshot held while stop-scroll is active
+    auto lastSnapshotTime = std::chrono::steady_clock::time_point{};
+    std::vector<LogEntry> cachedSnapshot;
+    std::vector<LogEntry> pausedLog; // everything in the log when it was paused
 
-    struct FilterState {
-        bool sys, in_, sync;
-        bool out[5];
-        bool operator!=(const FilterState& o) const {
-            return sys!=o.sys || in_!=o.in_ || sync!=o.sync ||
-                   out[0]!=o.out[0] || out[1]!=o.out[1] || out[2]!=o.out[2] || out[3]!=o.out[3] ||
-                   out[4]!=o.out[4];
-        }
-    };
-    FilterState lastFilterState = {true, true, true, {true,true,true,true,true}};
-
-    // Lambda: build visible snapshot from per-source deques
     auto RebuildSnapshot = [&]() {
-        std::lock_guard<std::mutex> lock(g_logMutex);
-        // Merge all active sources, sorted by seqNum
-        std::vector<LogEntry> merged;
-        for (int s = 0; s < LOG_SOURCE_COUNT; ++s) {
-            bool show = false;
-            switch ((LogSourceType)s) {
-                case LogSourceType::APP_INFO:    show = filterSys; break;
-                case LogSourceType::COM_IN:      show = filterIn;  break;
-                case LogSourceType::COM_IN_SYNC: show = filterIn && !filterSync; break;
-                case LogSourceType::APP_OUT_1:   show = filterOut[0]; break;
-                case LogSourceType::APP_OUT_2:   show = filterOut[1]; break;
-                case LogSourceType::APP_OUT_3:   show = filterOut[2]; break;
-                case LogSourceType::APP_OUT_4:   show = filterOut[3]; break;
-                case LogSourceType::APP_OUT_5:   show = filterOut[4]; break;
-            }
-            if (!show) continue;
-            for (const auto& e : g_logBySource[s]) {
-                if (filterSync && e.isSync) continue;
-                merged.push_back(e);
-            }
-        }
-        // Sort by sequence number
-        std::sort(merged.begin(), merged.end(), [](const LogEntry& a, const LogEntry& b){
-            return a.seqNum < b.seqNum;
-        });
-        // Each source is individually capped ΓÇö no merged trim needed
-        cachedSnapshot = std::move(merged);
-        snapshotLogVersion = g_logVersion;
-        lastFilterState = {filterSys, filterIn, filterSync, {filterOut[0],filterOut[1],filterOut[2],filterOut[3],filterOut[4]}};
-    };
-
-    // std::function allows recursive/forward reference capture without 'own initializer' errors
-    std::function<bool()> ConnectPort;
-    ConnectPort = [&]() -> bool {
-        if (isConnected || g_midiStatus.load() != MidiServiceStatus::AVAILABLE) return false;
-        if (comPorts.empty()) return false;
-        std::string baseNameStr(baseNameBuf);
-        ResetSafeSerialPort();
-
-        std::string comName = comPorts[selectedComPort];
-        activeComName = comName;
-
-        // --- Open virtual MIDI ports -----------------------------------------------
-        // Fast path: use pre-registered loopback pairs (registration already done
-        // in background, so CreateEndpointConnection+Open is near-instant).
-        // Slow path fallback: full CreateTransientLoopbackEndpoints + serial PnP wait.
-        if (GetSafeVirtualPortsOut().empty() && !g_virtualPortIn) {
-            ClearSafeVirtualPortsOut();
-            ResetSafeVirtualPortIn();
-            std::wstring wBaseName(baseNameStr.begin(), baseNameStr.end());
-            std::string  currentlyOpenedOuts;
-
-            // Grab pre-registered data (if ready) under lock, then release
-            std::vector<PreRegisteredVirtualDevice> preRegs;
-            bool useFastPath = false;
-            {
-                std::lock_guard<std::mutex> lk(g_preRegMutex);
-                if (g_preRegistrationDone.load() && !g_preRegisteredPorts.empty()) {
-                    preRegs    = g_preRegisteredPorts;
-                    useFastPath = true;
-                }
-            }
-            AddLog(LogSourceType::APP_INFO,
-                useFastPath ? "Using fast-path (pre-registered endpoints)." : "Using slow-path (registering now).");
-
-            std::vector<winrt::hstring> allDeviceIds; // collected for single parallel PnP wait
-
-            for (int i = 1; i <= 5; ++i) {
-                if (!g_isConnecting.load()) {
-                    AddLog(LogSourceType::APP_INFO, "Connection aborted by user.");
-                    return false;
-                }
-                if (!g_portEnabled[i-1].load(std::memory_order_relaxed)) continue;
-
-                std::wstring portName = wBaseName + L" Out " + std::to_wstring(i);
-                LogSourceType srcType = (LogSourceType)((int)LogSourceType::APP_OUT_1 + (i-1));
-
-                auto rxCb = [i, srcType](const std::vector<uint8_t>& data) {
-                    if (!g_transmitSync && !data.empty() && data[0] >= 0xF8) return;
-                    bool isSync = (data.size() == 1 && data[0] >= 0xF8);
-                    SendToSerial(i, data);
-                    AddLog(srcType, "[App->COM] P" + std::to_string(i) + ": " + BytesToHex(data), isSync, GetMidiCommandName(data));
-                };
-
-                std::string statusStr = "Virtual outputs: ";
-                if (!currentlyOpenedOuts.empty()) statusStr += currentlyOpenedOuts + ", ";
-                statusStr += "Opening Out " + std::to_string(i) + "...";
-                SetConnStatus(statusStr);
-
-                std::unique_ptr<VirtualMidiPort> vport;
-                if (useFastPath && (i-1) < (int)preRegs.size() && preRegs[i-1].valid) {
-                    // FAST PATH: endpoint already in service, just open connection
-                    vport = std::make_unique<VirtualMidiPort>(g_sharedMidiSession, preRegs[i-1], rxCb);
-                } else {
-                    // SLOW PATH: full registration (fallback)
-                    vport = std::make_unique<VirtualMidiPort>(g_sharedMidiSession, portName, rxCb);
-                    int retry = 2;
-                    while (!vport->IsValid() && retry <= 10) {
-                        if (!g_isConnecting.load()) return false;
-                        vport = std::make_unique<VirtualMidiPort>(g_sharedMidiSession,
-                            portName + L" (" + std::to_wstring(retry++) + L")", rxCb);
-                    }
-                }
-
-                if (vport->IsValid()) {
-                    allDeviceIds.push_back(vport->GetDeviceId());
-                    AddSafeVirtualPortOut(std::move(vport));
-                } else {
-                    AddSafeVirtualPortOut(nullptr); // preserve index
-                }
-                if (!currentlyOpenedOuts.empty()) currentlyOpenedOuts += ", ";
-                currentlyOpenedOuts += "Out " + std::to_string(i);
-            }
-
-            if (g_portInEnabled.load(std::memory_order_relaxed)) {
-                if (!g_isConnecting.load()) {
-                    AddLog(LogSourceType::APP_INFO, "Connection aborted by user.");
-                    return false;
-                }
-                std::wstring inPortName = wBaseName + L" In";
-                std::string inStatusStr = currentlyOpenedOuts.empty() 
-                    ? "Virtual input: Opening In..." 
-                    : "Virtual outputs: " + currentlyOpenedOuts + "\nVirtual input: Opening In...";
-                SetConnStatus(inStatusStr);
-
-                std::shared_ptr<VirtualMidiPort> vportIn;
-                if (useFastPath && (int)preRegs.size() >= 6 && preRegs[5].valid) {
-                    vportIn = std::make_shared<VirtualMidiPort>(g_sharedMidiSession, preRegs[5], nullptr);
-                } else {
-                    vportIn = std::make_shared<VirtualMidiPort>(g_sharedMidiSession, inPortName, nullptr);
-                    int retry = 2;
-                    while (!vportIn->IsValid() && retry <= 10) {
-                        if (!g_isConnecting.load()) return false;
-                        vportIn = std::make_shared<VirtualMidiPort>(g_sharedMidiSession,
-                            inPortName + L" (" + std::to_wstring(retry++) + L")", nullptr);
-                    }
-                }
-                if (vportIn->IsValid()) {
-                    allDeviceIds.push_back(vportIn->GetDeviceId());
-                    SetSafeVirtualPortIn(vportIn);
-                }
-            }
-
-            // Single parallel PnP wait — all arrivals fire concurrently.
-            // For fast path, devices already arrived during pre-reg; this returns immediately.
-            // For slow path, waits up to 2s for all ports at once (vs. 2s * N serially).
-            WaitForAllDevices(allDeviceIds, 2000);
-
-            // Consume pre-reg data — clear so reconnect uses fresh registration
-            if (useFastPath) {
-                std::lock_guard<std::mutex> lk(g_preRegMutex);
-                g_preRegisteredPorts.clear();
-                g_preRegistrationDone.store(false);
-            }
-
-            SetConnStatus("");
-            AddLog(LogSourceType::APP_INFO, "Virtual MIDI ports started.");
-        }
-        
-        struct MidiParser {
-            uint8_t runningStatus = 0;
-            std::vector<uint8_t> buffer;
-            bool isSysEx = false;
-            std::vector<uint8_t> sysexBuffer;
-        };
-        auto parser = std::make_shared<MidiParser>();
-        
-        SetSafeSerialPort(std::make_shared<SerialPort>(comName, [colIn, parser](const std::vector<uint8_t>& data) {
-            g_bytesReceived.fetch_add(data.size(), std::memory_order_relaxed);
-            for (uint8_t b : data) {
-                // Realtime bytes (High Priority)
-                if (b >= 0xF8) {
-                    std::vector<uint8_t> rt = { b };
-                    if (g_transmitSync && g_portInEnabled.load(std::memory_order_relaxed)) {
-                        try {
-                            if (auto vpi = GetSafeVirtualPortIn()) vpi->SendMidi(rt);
-                        } catch (...) {}
-                    }
-                    AddLog(LogSourceType::COM_IN_SYNC, "[COM->App] " + BytesToHex(rt), true, GetMidiCommandName(rt));
-                    continue;
-                }
-
-                // SysEx Handling
-                if (b == 0xF0) {
-                    parser->isSysEx = true;
-                    parser->sysexBuffer = { 0xF0 };
-                    continue;
-                }
-                if (parser->isSysEx) {
-                    if (b == 0xF7) {
-                        parser->sysexBuffer.push_back(0xF7);
-                        if (g_portInEnabled.load(std::memory_order_relaxed)) {
-                            try {
-                                if (auto vpiLocal = GetSafeVirtualPortIn()) vpiLocal->SendMidi(parser->sysexBuffer);
-                            } catch (...) {}
-                        }
-                        AddLog(LogSourceType::COM_IN, "[COM->App] SysEx: " + BytesToHex(parser->sysexBuffer), false, "System Exclusive");
-                        
-                        // Identity Reply: F0 7E [dev] 06 02 43 00 [fMSB] [fLSB] [mMSB] [mLSB] ... F7
-                        // Note: Bytes [6,7] = Family, [8,9] = Member as per updated XG ID list
-                        if (parser->sysexBuffer.size() >= 12 && parser->sysexBuffer[1] == 0x7E && parser->sysexBuffer[3] == 0x06 && parser->sysexBuffer[4] == 0x02 && parser->sysexBuffer[5] == 0x43) {
-                            uint8_t fMSB = parser->sysexBuffer[6];
-                            uint8_t fLSB = parser->sysexBuffer[7];
-                            uint8_t mMSB = parser->sysexBuffer[8];
-                            uint8_t mLSB = parser->sysexBuffer[9];
-
-                            std::string foundName = "";
-                            for (int i = 0; i < g_xgSynthTableSize; ++i) {
-                                if (g_xgSynthTable[i].fMSB == fMSB && g_xgSynthTable[i].fLSB == fLSB &&
-                                    g_xgSynthTable[i].mMSB == mMSB && g_xgSynthTable[i].mLSB == mLSB) {
-                                    foundName = g_xgSynthTable[i].name;
-                                    break;
-                                }
-                            }
-                            if (!foundName.empty()) {
-                                std::lock_guard<std::mutex> lock(g_synthNameOverlayMutex);
-                                g_detectedSynth = foundName;
-                                g_waitingForIdentity = false;
-                            }
-                        }
-                        parser->isSysEx = false;
-                    } else if (b >= 0x80) {
-                        // Abort SysEx on any other status byte
-                        parser->isSysEx = false;
-                        // Process this byte normally below
-                    } else {
-                        parser->sysexBuffer.push_back(b);
-                        continue;
-                    }
-                }
-
-                // Standard MIDI Handling
-                if (b >= 0x80 && b <= 0xEF) {
-                    parser->runningStatus = b;
-                    parser->buffer = { b };
-                } else if (b < 0x80) {
-                    if (parser->buffer.empty() && parser->runningStatus != 0) {
-                        parser->buffer.push_back(parser->runningStatus);
-                    }
-                    parser->buffer.push_back(b);
-                }
-                
-                if (parser->buffer.empty()) continue;
-                uint8_t status = parser->buffer[0];
-                uint8_t cmd = status & 0xF0;
-                size_t expected = 0;
-                if (cmd == 0xC0 || cmd == 0xD0) expected = 2;
-                else if (cmd >= 0x80 && cmd <= 0xEF) expected = 3;
-                
-                if (expected > 0 && parser->buffer.size() == expected) {
-                    if (g_portInEnabled.load(std::memory_order_relaxed)) {
-                        try {
-                            if (auto vpiLocal = GetSafeVirtualPortIn()) vpiLocal->SendMidi(parser->buffer);
-                        } catch (...) {}
-                    }
-                    AddLog(LogSourceType::COM_IN, "[COM->App] " + BytesToHex(parser->buffer), false, GetMidiCommandName(parser->buffer));
-                    parser->buffer.clear();
-                }
-            }
-        }));
-
-        // Reset port running-status so the receiver re-syncs on (re)connect
-        g_lastSentPort.store(0, std::memory_order_relaxed);
-
-        if (GetSafeSerialPort() && GetSafeSerialPort()->IsOpen()) {
-            AddLog(LogSourceType::APP_INFO, "Connected to " + comName + " (" + baseNameStr + ")");
-            isConnected = true;
-            connectionLost = false;
-            g_midiStatus.store(MidiServiceStatus::AVAILABLE);
-
-            // Auto-trigger Synth Identity Discovery on connect (if enabled)
-            if (GetSafeSerialPort() && GetSafeSerialPort()->IsOpen() && g_autoGetSynthInfo.load()) {
-                // Auto-trigger Synth Identity Discovery on connect (Immediate)
-                std::vector<uint8_t> stdId = { 0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7 };
-                if(auto sp2 = GetSafeSerialPort()) sp2->Write(stdId);
-                AddLog(LogSourceType::APP_INFO, "[System] " + BytesToHex(stdId), false, "(Identity Request)");
-                
-                {
-                    std::lock_guard<std::mutex> lock(g_synthNameOverlayMutex);
-                    g_detectedSynth = "";
-                    g_waitingForIdentity = true;
-                }
-                // Timeout to clear "Querying..." if no reply
-                std::thread([&]() {
-                    Sleep(15000);
-                    if (g_waitingForIdentity) {
-                        std::lock_guard<std::mutex> lock(g_synthNameOverlayMutex);
-                        if (g_detectedSynth == "Querying...") g_detectedSynth = "";
-                        g_waitingForIdentity = false;
-                    }
-                }).detach();
-            }
-
-            // Persist the newly-connected COM port name to settings
-            SaveSettings(comName, baseNameStr, autoStartVirtualMidi, startWithWindows, autoReconnect, startToTray, colSys, colIn, colOut, stayOnTop, startMinimized, lightUI);
-            SetConnStatus("");
-            return true;
+        if (logPaused) {
+            cachedSnapshot.clear();
+            for (const auto& e : pausedLog) if (Logger::Passes(e, filterState)) cachedSnapshot.push_back(e);
         } else {
-            AddLog(LogSourceType::APP_INFO, "Failed to open " + comName);
-            ResetSafeSerialPort();
-            SetConnStatus("Failed to open " + comName + ". Is it in use?");
-            return false;
+            cachedSnapshot = Logger::BuildSnapshot(filterState);
         }
+        snapshotLogVersion = Logger::GetLogVersion();
+        lastFilterState = filterState;
     };
 
-    bool firstFrame = true;
+    auto HasComPort = [&]() {
+        return selectedComPort >= 0 && selectedComPort < static_cast<int>(comPortsVec.size());
+    };
+
+    auto DoConnect = [&]() {
+        if (!HasComPort()) return;
+        std::string portToOpen = comPortsVec[selectedComPort];
+        MidiEngine::Instance().SetConnecting(true);
+        MidiEngine::Instance().SetConnectionStatus("Connecting...");
+
+        std::thread([portToOpen, config]() {
+            if (MidiEngine::Instance().Connect(portToOpen, config)) g_saveAfterConnect.store(true);
+            MidiEngine::Instance().SetConnecting(false);
+        }).detach();
+    };
+
+    auto SelectComPort = [&](const std::string& name) {
+        for (int i = 0; i < static_cast<int>(comPortsVec.size()); ++i) {
+            if (comPortsVec[i] == name) { selectedComPort = i; return true; }
+        }
+        return false;
+    };
+    // Keeps the selected port by name: its position changes when ports come and go
+    auto RefreshComPorts = [&]() {
+        const bool hadSelection = HasComPort();
+        const std::string selected = hadSelection ? comPortsVec[selectedComPort] : config.comPortName;
+        comPortsVec = AppConfigManager::GetAvailableComPorts();
+        comPorts.clear();
+        for (const auto& p : comPortsVec) comPorts.push_back(p.c_str());
+        if (!SelectComPort(selected)) selectedComPort = selected.empty() ? 0 : -1;
+    };
+
+    // Closing the port writes out what is queued first, so it runs off the UI thread.
+    // IsConnecting() marks the engine as busy; the abort flag greys out Disconnect.
+    auto RunCloseTask = [](const char* status, void (*task)()) {
+        MidiEngine::Instance().SetConnecting(true);
+        MidiEngine::Instance().AbortConnect();
+        MidiEngine::Instance().SetConnectionStatus(status);
+        std::thread([task]() {
+            task();
+            MidiEngine::Instance().SetConnecting(false);
+        }).detach();
+    };
+
+    bool saveWhenReleased = false; // a color is being dragged: save once, at the end
+    bool autoStartPending = config.autoStartVirtualMidi && waitingForPort.empty();
     bool done = false;
-    while (!done && !g_readyToExit.load())
-    {
+    WindowGrowth windowGrowth;
+
+    while (!done && !g_readyToExit.load()) {
         MSG msg;
-        while (::PeekMessage(&msg, nullptr, 0U, 0U, PM_REMOVE))
-        {
+        while (::PeekMessage(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
             ::TranslateMessage(&msg);
             ::DispatchMessage(&msg);
-            if (msg.message == WM_QUIT)
-                done = true;
+            if (msg.message == WM_QUIT) done = true;
         }
         if (done || g_readyToExit.load()) break;
+        const bool shuttingDown = g_isShuttingDown.load();
 
-
-
-        // First frame: start virtual ports in background, then optionally connect
-        if (firstFrame) {
-            firstFrame = false;
-            if (autoStartVirtualMidi) {
-                g_pendingMidiStart.store(true);
-            }
-            g_autoStartTriggered.store(true);
+        if (g_saveAfterConnect.exchange(false)) {
+            config.comPortName = MidiEngine::Instance().GetActiveComName();
+            AppConfigManager::SaveSettings(config);
         }
 
-        // Optimized Transition Logic: Fast-stepped startup (Fake delay removed)
-        if (g_pendingMidiStart.load() && !isConnected && !g_isConnecting.load() && g_wmsConnectStartTime != std::chrono::steady_clock::time_point{}) {
-            if (g_preRegistrationDone.load()) {
-                g_pendingMidiStart.store(false);
-                g_isConnecting.store(true);
-                SetConnStatus("Connecting...");
-                std::thread([&]() {
-                    ConnectPort();
-                    g_isConnecting.store(false);
-                }).detach();
+        // Auto-start once the cable check has finished
+        if (autoStartPending && !shuttingDown && MidiEngine::Instance().GetDriverStatus() != MidiServiceStatus::INITIALIZING) {
+            autoStartPending = false;
+            if (MidiEngine::Instance().GetDriverStatus() == MidiServiceStatus::AVAILABLE) {
+                DoConnect();
             }
         }
 
-        if (g_SwapChainOccluded && g_pSwapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
-        {
+        // Auto-reconnect & bandwidth monitoring update (every 1s)
+        MidiEngine::Instance().UpdateBandwidth(MidiEngine::Instance().IsConnected());
+
+        static auto lastPoll = std::chrono::steady_clock::now();
+        auto now = std::chrono::steady_clock::now();
+        if (!shuttingDown && std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPoll).count() > 1000) {
+            lastPoll = now;
+
+            if (MidiEngine::Instance().IsConnected()) waitingForPort.clear();
+            if (!waitingForPort.empty() && !MidiEngine::Instance().IsConnecting() &&
+                MidiEngine::Instance().GetDriverStatus() == MidiServiceStatus::AVAILABLE) {
+                char dummy[1000];
+                if (QueryDosDeviceA(waitingForPort.c_str(), dummy, sizeof(dummy)) != 0) {
+                    RefreshComPorts();
+                    if (SelectComPort(waitingForPort)) {
+                        waitingForPort.clear();
+                        DoConnect();
+                    }
+                }
+            }
+
+            static std::atomic<bool> releasingPort{ false };
+            std::string activeName = MidiEngine::Instance().GetActiveComName();
+            if (!activeName.empty()) {
+                char dummy[1000];
+                bool portExists = (QueryDosDeviceA(activeName.c_str(), dummy, sizeof(dummy)) != 0);
+
+                if (MidiEngine::Instance().IsConnected() && !portExists && !MidiEngine::Instance().IsConnecting()) {
+                    MidiEngine::Instance().OnSerialLost();
+                }
+                if (MidiEngine::Instance().HoldsLostPort() && !MidiEngine::Instance().IsConnecting() && !releasingPort.exchange(true)) {
+                    std::thread([] {
+                        MidiEngine::Instance().ReleaseLostPort();
+                        releasingPort.store(false);
+                    }).detach();
+                }
+
+                if (!MidiEngine::Instance().IsConnected() && MidiEngine::Instance().IsConnectionLost() &&
+                    portExists && config.autoReconnect && !MidiEngine::Instance().IsConnecting() && !releasingPort.load()) {
+                    RefreshComPorts();
+                    SelectComPort(activeName);
+                    DoConnect();
+                }
+            }
+        }
+
+        if (shuttingDown && !g_cleanupStarted.exchange(true)) {
+            std::thread([]() {
+                // Stop a connect in progress; CloseAllPorts waits for it to return
+                MidiEngine::Instance().AbortConnect();
+                // Silence the synth first; the TX thread writes it out before the port closes
+                if (MidiEngine::Instance().IsConnected()) MidiEngine::Instance().SendPanic(true);
+                if (!MidiEngine::Instance().Shutdown()) g_stuckAtExit.store(true);
+                g_readyToExit.store(true);
+            }).detach();
+        }
+
+        // The window is already hidden; only wait for the cleanup
+        if (shuttingDown) {
+            ::Sleep(10);
+            continue;
+        }
+
+        if (saveWhenReleased && !ImGui::IsAnyItemActive()) {
+            saveWhenReleased = false;
+            AppConfigManager::SaveSettings(config);
+        }
+
+        // Nothing to draw in the tray or while minimized. Everything above still has to run, or
+        // the app could not reconnect or close until the window is restored.
+        if (!::IsWindowVisible(hwnd) || ::IsIconic(hwnd)) {
+            ::Sleep(10);
+            continue;
+        }
+        if (g_deviceLost) {
+            static ULONGLONG lastTry = 0;
+            const bool wait = GetTickCount64() - lastTry < 1000;
+            if (!wait) lastTry = GetTickCount64();
+            if (wait || !RecreateDevice(hwnd)) {
+                ::Sleep(10);
+                continue;
+            }
+            g_deviceLost = false;
+        }
+        if (g_SwapChainOccluded && g_pSwapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED) {
             ::Sleep(10);
             continue;
         }
         g_SwapChainOccluded = false;
 
-        if (g_ResizeWidth != 0 && g_ResizeHeight != 0)
-        {
+        if (g_ResizeWidth != 0 && g_ResizeHeight != 0) {
             CleanupRenderTarget();
             g_pSwapChain->ResizeBuffers(0, g_ResizeWidth, g_ResizeHeight, DXGI_FORMAT_UNKNOWN, 0);
             g_ResizeWidth = g_ResizeHeight = 0;
             CreateRenderTarget();
         }
 
-        // ΓöÇΓöÇ Auto-Reconnect Polling + Bandwidth (every 1 second) ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
-        static auto lastCheck = std::chrono::steady_clock::now();
-        static uint64_t prevSent = 0, prevRecv = 0;
-        auto nowCheck = std::chrono::steady_clock::now();
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(nowCheck - lastCheck).count() > 1000) {
-            lastCheck = nowCheck;
-
-            // Bandwidth: 38400 baud, 8N1 ΓåÆ 10 bits/byte ΓåÆ 3840 bytes/sec max
-            uint64_t curSent = g_bytesSent.load(std::memory_order_relaxed);
-            uint64_t curRecv = g_bytesReceived.load(std::memory_order_relaxed);
-            double sentRate = (double)(curSent - prevSent);
-            double recvRate = (double)(curRecv - prevRecv);
-            double maxRate = (sentRate > recvRate) ? sentRate : recvRate;
-            // Calibration: While 38400 baud is 3840 B/s, practical synth processing 
-            // and multiplexing overhead make the "struggle" point much lower.
-            double saturationPoint = 1500.0; 
-            double chargeRaw = (maxRate / saturationPoint) * 100.0;
-            prevSent = curSent; prevRecv = curRecv;
-            
-            float newCharge = isConnected ? ((float)chargeRaw > 100.0f ? 100.0f : (float)chargeRaw) : 0.0f;
-            // High alpha (0.7) for fast capture, and immediate reset on zero to avoid the "laggy" tail
-            if (newCharge == 0.0f) g_chargePercent = 0.0f;
-            else g_chargePercent = (g_chargePercent * 0.3f) + (newCharge * 0.7f);
-            // Update Win32 title bar
-            std::wstring wTitle = L"ToHost Bridge v1.3.2";
-
-            if (!activeComName.empty()) {
-                char dummyPath[1000];
-                DWORD res = QueryDosDeviceA(activeComName.c_str(), dummyPath, sizeof(dummyPath));
-                bool portExists = (res != 0);
-
-                // Detect sudden disconnect
-                if (isConnected && !portExists) {
-                    isConnected = false;
-                    connectionLost.store(true);
-                    ResetSafeSerialPort();   // close the dead handle cleanly
-                    AddLog(LogSourceType::APP_INFO, "COM port lost: " + activeComName);
-                    SetConnStatus("COM port disconnected!");
-                }
-
-                bool isBooting = false;
-                // Loopback is instant, no boot period needed.
-
-                // Auto-reconnect when port reappears (triggered by either drop recovery or initial auto-start wait)
-                if (!isBooting && !isConnected && connectionLost.load() && portExists && (autoReconnect || autoStartVirtualMidi)) {
-                    // Rebuild port list so dropdown + index are correct
-                    comPortsVec = GetAvailableComPorts();
-                    comPorts.clear();
-                    for (const auto& p : comPortsVec) comPorts.push_back(p.c_str());
-                    
-                    // Match by name
-                    for (int i = 0; i < (int)comPortsVec.size(); ++i) {
-                        if (comPortsVec[i] == activeComName) { selectedComPort = i; break; }
-                    }
-                    
-                    if (ConnectPort()) {
-                        connectionLost.store(false);
-                    } else {
-                        // If it fails (e.g. port just appeared but not yet ready),
-                        // we keep connectionLost=true so we retry next second.
-                        SetConnStatus("Waiting for " + activeComName + " (retrying)...");
-                    }
-                }
-            }
-        }
-
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
+        TextRender::BeginFrame();
+        int ownCableContentH = 0, ownCableMissingH = 0; // set by Settings with the user's own cable
 
-        if (g_isShuttingDown.load()) {
-            // Full-screen "Closing" overlay
-            ImGui::SetNextWindowPos(ImVec2(0, 0));
-            ImGui::SetNextWindowSize(io.DisplaySize);
-            ImGui::Begin("ShutdownOverlay", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav);
-            
-            float centerX = io.DisplaySize.x * 0.5f;
-            float centerY = io.DisplaySize.y * 0.5f;
-            
-            // Move everything higher (Start higher than center)
-            float currentY = centerY - 160.0f;
-
-            const char* msg = "Finalizing ToHost Bridge...";
-            ImVec2 txtSz = ImGui::CalcTextSize(msg);
-            ImGui::SetCursorPos(ImVec2(centerX - txtSz.x * 0.5f, currentY));
-            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", msg);
-            currentY += 40;
-
-            if (!g_shutdownTasks.empty()) {
-                std::lock_guard<std::mutex> lock(g_shutdownMutex);
-                float listWidth = 280.0f * (io.DisplaySize.x / 530.0f); 
-                float startX = centerX - listWidth * 0.5f;
-
-                for (const auto& task : g_shutdownTasks) {
-                    ImVec4 color = (task.status == "OK") ? ImVec4(0.4f, 1.0f, 0.4f, 1.0f) : (task.status == "..." ? ImVec4(1.0f, 1.0f, 0.0f, 1.0f) : ImVec4(0.7f, 0.7f, 0.7f, 1.0f));
-                    
-                    // Task Name (Left-column)
-                    ImGui::SetCursorPos(ImVec2(startX, currentY));
-                    ImGui::Text("%s", task.name.c_str());
-                    
-                    // Status (Right-column, attracted to the left of its column)
-                    ImGui::SetCursorPos(ImVec2(startX + 190.0f, currentY));
-                    ImGui::TextColored(color, "%s", task.status.c_str());
-                    
-                    currentY += 25;
-                }
-            }
-
-            if (!g_cleanupStarted.load()) {
-                g_cleanupStarted.store(true);
-                std::thread([&]() {
-                    // Initialize tasks
-                    {
-                        std::lock_guard<std::mutex> lock(g_shutdownMutex);
-                        g_shutdownTasks.push_back({"Silence hardware", "..."});
-                        for (int i = 0; i < (int)GetSafeVirtualPortsOut().size(); i++) 
-                            g_shutdownTasks.push_back({"Close Virtual Out " + std::to_string(i+1), "Pending"});
-                        if (auto vpi = GetSafeVirtualPortIn()) g_shutdownTasks.push_back({"Close Virtual In", "Pending"});
-                        g_shutdownTasks.push_back({"Finalize connection", "Pending"});
-                    }
-
-                    // 1. Silence serial synths
-                    if (isConnected && GetSafeSerialPort() && GetSafeSerialPort()->IsOpen()) {
-                        for (int p = 1; p <= 5; ++p) {
-                            std::vector<uint8_t> quiet;
-                            for (int ch = 0; ch < 16; ++ch) quiet.insert(quiet.end(), { (uint8_t)(0xB0 | ch), 0x7B, 0x00 });
-                            quiet.push_back(0xFC); // MIDI Stop
-                            SendToSerial(p, quiet);
-                        }
-                    }
-                    { std::lock_guard<std::mutex> lock(g_shutdownMutex); g_shutdownTasks[0].status = "OK"; }
-                    
-                    // 2. Send MIDI Stop to Virtual Input (if exists)
-                    if (auto vpi = GetSafeVirtualPortIn()) {
-                        vpi->SendMidi({ 0xFC });
-                    }
-
-                    // 3. Parallel-ish Close with 100ms stagger
-                    std::vector<std::thread> cleanThreads;
-                    
-                    // Launch Output Port Closures
-                    for (int i = 0; i < (int)GetSafeVirtualPortsOut().size(); ++i) {
-                        int taskIdx = i + 1;
-                        cleanThreads.emplace_back([i, taskIdx]() {
-                            { std::lock_guard<std::mutex> lock(g_shutdownMutex); g_shutdownTasks[taskIdx].status = "..."; }
-                            ResetSafeVirtualPortsOutIndex(i);
-                            { std::lock_guard<std::mutex> lock(g_shutdownMutex); g_shutdownTasks[taskIdx].status = "OK"; }
-                        });
-                        ::Sleep(1000); // 1s stagger between STARTING each port closure
-                    }
-                    
-                    // Launch Input Port Closure
-                    if (auto vpi = GetSafeVirtualPortIn()) {
-                        int taskIdx = (int)g_shutdownTasks.size() - 2;
-                        cleanThreads.emplace_back([taskIdx]() {
-                            { std::lock_guard<std::mutex> lock(g_shutdownMutex); g_shutdownTasks[taskIdx].status = "..."; }
-                            ResetSafeVirtualPortIn();
-                            { std::lock_guard<std::mutex> lock(g_shutdownMutex); g_shutdownTasks[taskIdx].status = "OK"; }
-                        });
-                        ::Sleep(1000);
-                    }
-                    
-                    // Wait for all port driver cleanup to finish (the "Barrier")
-                    for (auto& t : cleanThreads) {
-                        if (t.joinable()) t.join();
-                    }
-                    ClearSafeVirtualPortsOut(); 
-                    
-                    // 4. Finalize
-                    int finalIdx = (int)g_shutdownTasks.size() - 1;
-                    { std::lock_guard<std::mutex> lock(g_shutdownMutex); g_shutdownTasks[finalIdx].status = "..."; }
-                    ResetSafeSerialPort();
-                    { std::lock_guard<std::mutex> lock(g_shutdownMutex); g_shutdownTasks[finalIdx].status = "OK"; }
-                    
-                    ::Sleep(200); 
-                    g_readyToExit.store(true);
-                }).detach();
-            }
-            ImGui::End();
-        } else {
-
+        {
             ImGui::SetNextWindowPos(ImVec2(0, 0));
             ImGui::SetNextWindowSize(io.DisplaySize);
             ImGui::Begin("Main", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
 
             // Microsoft Store Update Popup
             static bool updatePopupOpened = false;
-            if (g_updateAvailable && !updatePopupOpened) {
+            if (g_updateAvailable.load() && !updatePopupOpened) {
                 ImGui::OpenPopup("Update Available");
                 updatePopupOpened = true;
             }
@@ -1455,554 +651,385 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
             ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
             if (ImGui::BeginPopupModal("Update Available", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
                 ImGui::Spacing();
-                
-                auto centerText = [](const char* text, bool bold = false) {
+                auto centerText = [](const char* text) {
                     float windowWidth = ImGui::GetWindowSize().x;
                     float textWidth = ImGui::CalcTextSize(text).x;
                     ImGui::SetCursorPosX((windowWidth - textWidth) * 0.5f);
-                    if (bold) ImGui::TextColored(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), "%s", text);
-                    else ImGui::Text("%s", text);
+                    ImGui::TextUnformatted(text);
                 };
 
-                centerText("Update Available via Microsoft Store", true);
-                
+                centerText("A new version is in the Microsoft Store.");
                 if (g_mockUpdate) {
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 0.0f, 1.0f));
-                    centerText("[MOCK MODE: v1.2.1.0]");
+                    ImGui::PushStyleColor(ImGuiCol_Text, config.lightUI ? ImVec4(0.6f, 0.4f, 0.0f, 1.0f) : ImVec4(1.0f, 1.0f, 0.0f, 1.0f));
+                    centerText("[MOCK MODE: v2.1.0]");
                     ImGui::PopStyleColor();
                 }
-                
+
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::Spacing();
 
-                // Center buttons
-                float b1Width = 180.0f;
-                float b2Width = 140.0f;
+                float b1Width = 180.0f * main_scale;
+                float b2Width = 140.0f * main_scale;
                 float totalWidth = b1Width + b2Width + ImGui::GetStyle().ItemSpacing.x;
                 ImGui::SetCursorPosX((ImGui::GetWindowSize().x - totalWidth) * 0.5f);
-                
-                if (ImGui::Button("Close & update", ImVec2(b1Width, 40))) {
+
+                if (ImGui::Button("Close & update", ImVec2(b1Width, 40 * main_scale))) {
                     if (g_mockUpdate) {
                         ::MessageBoxA(NULL, "Mock update triggered. PFN: MaxCoppola.ToHostBridge_cmgt2fcrje4mm", "Debug", MB_OK);
                     } else {
                         ::ShellExecuteA(NULL, "open", "ms-windows-store://pdp/?PFN=MaxCoppola.ToHostBridge_cmgt2fcrje4mm", NULL, NULL, SW_SHOWNORMAL);
                     }
-                    g_isShuttingDown.store(true);
+                    ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
                     ImGui::CloseCurrentPopup();
                 }
                 ImGui::SameLine();
-                if (ImGui::Button("Maybe later", ImVec2(b2Width, 40))) {
+                if (ImGui::Button("Not now", ImVec2(b2Width, 40 * main_scale))) {
                     ImGui::CloseCurrentPopup();
                 }
                 ImGui::EndPopup();
             }
 
-        // Header Error Messaging for MIDI Services (Moved to Connection Tab)
-  
-        // Top-right device overlay
-        float preTabY = ImGui::GetCursorPosY();
-        if (isConnected && !g_detectedSynth.empty()) {
-            std::lock_guard<std::mutex> lock(g_synthNameOverlayMutex);
-            std::string disp = g_detectedSynth;
-            float textWidth = ImGui::CalcTextSize(disp.c_str()).x;
-            ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - textWidth - 5.0f);
-            ImGui::TextColored(lightUI ? ImVec4(0.0f, 0.0f, 0.0f, 1.0f) : ImVec4(0.0f, 1.0f, 1.0f, 1.0f), "%s", disp.c_str());
-            ImGui::SetCursorPosY(preTabY);
-        }
-
-        if (ImGui::BeginTabBar("Tabs")) {
-
-            // ΓöÇΓöÇ Connection Tab ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
-            if (ImGui::BeginTabItem("Connection")) {
-                ImGui::Spacing();
-
-                // --- TOP: MIDI Service Status / Errors (Highest Priority) ---
-                MidiServiceStatus currentStatus = g_midiStatus.load();
-                bool showMidiError = true;
-                if (currentStatus == MidiServiceStatus::NOT_RESPONDING) {
-                    auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - g_appStartTime).count();
-                    if (elapsed < 90) showMidiError = false;
+            // Top-right device overlay
+            float preTabY = ImGui::GetCursorPosY();
+            std::string disp = MidiEngine::Instance().GetDetectedSynth();
+            if (MidiEngine::Instance().IsConnected() && !disp.empty() && disp != "Querying...") {
+                auto nameX = [&disp] { return ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(disp.c_str()).x; };
+                const float tabsEnd = 318.0f * main_scale;
+                if (nameX() < tabsEnd && disp.rfind("Yamaha ", 0) == 0) disp.erase(0, 7);
+                if (nameX() >= tabsEnd) { // right of the tabs, or not at all
+                    ImGui::SetCursorPos(ImVec2(nameX(), preTabY + ImGui::GetStyle().FramePadding.y));
+                    ImGui::TextColored(config.lightUI ? ImVec4(0.18f, 0.44f, 0.80f, 1.0f) : ImVec4(0.49f, 0.76f, 1.0f, 1.0f), "%s", disp.c_str());
+                    ImGui::SetCursorPosY(preTabY);
                 }
-
-                if (currentStatus == MidiServiceStatus::INITIALIZING) {
-                    ImGui::TextWrapped("Checking MIDI Service...");
-                    ImGui::Separator();
-                } else if (showMidiError && (currentStatus == MidiServiceStatus::NOT_RESPONDING || currentStatus == MidiServiceStatus::UNAVAILABLE)) {
-                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.4f, 0.1f, 0.1f, 1.0f));
-                    ImGui::BeginChild("MidiError", ImVec2(0, 100 * main_scale), true); // Fixed height for top placement
-                    if (currentStatus == MidiServiceStatus::NOT_RESPONDING) {
-                        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.0f, 1.0f), "CRITICAL ERROR: Windows MIDI Service is not responding.");
-                        ImGui::TextWrapped("Recommendation: Restart computer or stop 'Windows MIDI Service'.");
-                        if (ImGui::Button("Open Task Manager")) ShellExecuteA(NULL, "open", "taskmgr.exe", NULL, NULL, SW_SHOWNORMAL);
-                    } else {
-                        ImGui::TextColored(ImVec4(1.0f, 0.2f, 0.2f, 1.0f), "ERROR: Windows MIDI Services Runtime is missing.");
-                        if (ImGui::Button("Download Installer")) ShellExecuteA(NULL, "open", "https://microsoft.github.io/MIDI/get-latest/", NULL, NULL, SW_SHOWNORMAL);
-                    }
-                    ImGui::EndChild();
-                    ImGui::PopStyleColor();
-                    ImGui::Separator();
-                }
-
-
-                bool portsRunning = !GetSafeVirtualPortsOut().empty();
-
-                ImGui::Columns(2, "ConnectionSplit", true);
-                ImGui::SetColumnWidth(0, 263 * main_scale); 
-
-                // --- LEFT COLUMN: Configuration & Connectivity ---
-                ImGui::BeginDisabled(portsRunning || isConnected);
-                ImGui::SetNextItemWidth(120 * main_scale); // Reduced from 150
-                if (ImGui::InputText("Virtual Port Name", baseNameBuf, 128)) {
-                    SaveSettings("", baseNameBuf, autoStartVirtualMidi, startWithWindows, autoReconnect, startToTray, colSys, colIn, colOut, stayOnTop, startMinimized, lightUI);
-                }
-                ImGui::EndDisabled();
-
-                ImGui::Spacing();
-                bool disableComSelect = isConnected || comPorts.empty();
-                if (disableComSelect) ImGui::BeginDisabled();
-                ImGui::SetNextItemWidth(80 * main_scale); // 2/3 of previous 120
-                ImGui::Combo("COM Port", &selectedComPort, comPorts.empty() ? nullptr : comPorts.data(), (int)comPorts.size());
-                if (disableComSelect) ImGui::EndDisabled();
-
-                ImGui::SameLine();
-                ImGui::BeginDisabled(isConnected);
-                if (ImGui::Button("Refresh", ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-                    comPortsVec = GetAvailableComPorts();
-                    comPorts.clear();
-                    for (const auto& p : comPortsVec) comPorts.push_back(p.c_str());
-                }
-                ImGui::EndDisabled();
-
-                ImGui::Spacing();
-                bool isConnectBusy = g_pendingMidiStart.load() || g_isConnecting.load();
-                bool disableConnect = isConnected || isConnectBusy || g_midiStatus.load() != MidiServiceStatus::AVAILABLE;
-                
-                float halfBtnWidth = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2.0f;
-                
-                ImGui::BeginDisabled(disableConnect);
-                if (ImGui::Button("Connect", ImVec2(halfBtnWidth, 30 * main_scale))) {
-                    g_isConnecting.store(true);
-                    SetConnStatus("Connecting...");
-                    std::thread([&]() {
-                        std::atomic<bool> portOpDone{false};
-                        std::thread worker([&]() { ConnectPort(); portOpDone.store(true); });
-                        auto start = std::chrono::steady_clock::now();
-                        while (!portOpDone.load()) {
-                            if (std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start).count() >= 15) {
-                                g_midiStatus.store(MidiServiceStatus::NOT_RESPONDING);
-                                SetConnStatus("Cannot connect: Windows MIDI Service is not responding.");
-                                AddLog(LogSourceType::APP_INFO, "Connection timed out after 15s (MIDI Service hang).");
-                                if (worker.joinable()) worker.detach();
-                                g_isConnecting.store(false);
-                                return;
-                            }
-                            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                        }
-                        if (worker.joinable()) worker.join();
-                        g_isConnecting.store(false);
-                    }).detach();
-                }
-                ImGui::EndDisabled();
-                
-                ImGui::SameLine();
-                
-                ImGui::BeginDisabled(!isConnected && !isConnectBusy);
-                if (ImGui::Button("Disconnect", ImVec2(halfBtnWidth, 30 * main_scale))) {
-                    if (g_pendingMidiStart.load()) {
-                        g_pendingMidiStart.store(false);
-                        connectionLost.store(false);
-                    } else if (g_isConnecting.load()) {
-                         g_isConnecting.store(false); 
-                         SetConnStatus("Connection aborted.");
-                    } else {
-                        ResetSafeSerialPort();
-                        isConnected = false;
-                        connectionLost.store(false);
-                        SetConnStatus("Disconnected (virtual ports still active).");
-                        AddLog(LogSourceType::APP_INFO, "Disconnected from COM port.");
-                    }
-                }
-                ImGui::EndDisabled();
-
-
-                // --- Status Messages (Moved to Bottom) ---
-
-                // --- RIGHT COLUMN: Active Ports ---
-                ImGui::NextColumn();
-                ImGui::Spacing();
-                
-                // Vertical centering for the checkboxes
-                ImGui::Dummy(ImVec2(0, 10 * main_scale));
-
-                ImGui::BeginDisabled(portsRunning || isConnected);
-                {
-                    // Row 1: Out 1, 2, 3
-                    for (int i = 0; i < 3; ++i) {
-                        bool en = g_portEnabled[i].load(std::memory_order_relaxed);
-                        std::string lbl = "Out " + std::to_string(i+1) + "##pe";
-                        if (ImGui::Checkbox(lbl.c_str(), &en)) g_portEnabled[i].store(en, std::memory_order_relaxed);
-                        if (i < 2) ImGui::SameLine();
-                    }
-                    ImGui::Spacing();
-                    // Row 2: Out 4, 5, In
-                    for (int i = 3; i < 5; ++i) {
-                        bool en = g_portEnabled[i].load(std::memory_order_relaxed);
-                        std::string lbl = "Out " + std::to_string(i+1) + "##pe";
-                        if (ImGui::Checkbox(lbl.c_str(), &en)) g_portEnabled[i].store(en, std::memory_order_relaxed);
-                        ImGui::SameLine();
-                    }
-                    bool enIn = g_portInEnabled.load(std::memory_order_relaxed);
-                    if (ImGui::Checkbox("In##pe", &enIn)) g_portInEnabled.store(enIn, std::memory_order_relaxed);
-                }
-                ImGui::EndDisabled();
-
-                ImGui::Columns(1);
-                ImGui::Separator();
-
-                // --- BOTTOM: Connection Status & Extras ---
-                
-                float footerHeight = 0.0f;
-                if (isConnected) footerHeight = 52.0f * main_scale;
-
-                // Detailed Manual Stop Progress (checklist style)
-                if (g_isManualStopping.load()) {
-                    ImGui::BeginChild("ManualStopTasks", ImVec2(0, -(footerHeight + 4.0f * main_scale)), true);
-                    
-                    std::lock_guard<std::mutex> lock(g_shutdownMutex);
-                    for (const auto& task : g_manualStopTasks) {
-                        ImVec4 color = (task.status == "OK") ? ImVec4(0.4f, 1.0f, 0.4f, 1.0f) : (task.status == "..." ? ImVec4(1.0f, 1.0f, 0.0f, 1.0f) : ImVec4(0.7f, 0.7f, 0.7f, 1.0f));
-                        ImGui::Text("%s", task.name.c_str());
-                        ImGui::SameLine(220.0f * main_scale);
-                        ImGui::TextColored(color, "[ %s ]", task.status.c_str());
-                    }
-                    ImGui::EndChild();
-                } else if (!isConnected && !GetSafeVirtualPortsOut().empty()) {
-                    ImGui::Spacing();
-                    ImGui::BeginDisabled(g_isConnecting.load());
-                    ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.6f, 0.3f, 0.0f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.8f, 0.4f, 0.0f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.5f, 0.2f, 0.0f, 1.0f));
-                    if (ImGui::Button("Stop Virtual Ports", ImVec2(-1, 28 * main_scale))) {
-                        std::thread([&]() {
-                            g_isConnecting.store(true);
-                            g_isManualStopping.store(true);
-                            connectionLost.store(false); // Make sure it doesn't try to reconnect
-                            g_pendingMidiStart.store(false); // Cancel any pending boot connection
-                            
-                            std::vector<std::thread> cleanThreads;
-                            std::vector<int> validOutIndices;
-                            bool hasVirtualIn = false;
-                            {
-                                std::lock_guard<std::mutex> lock(g_shutdownMutex);
-                                g_manualStopTasks.clear();
-                                auto outs = GetSafeVirtualPortsOut();
-                                for (int i = 0; i < (int)outs.size(); ++i) {
-                                    if (outs[i]) {
-                                        g_manualStopTasks.push_back({"Close Virtual Out " + std::to_string(i+1), "Pending"});
-                                        validOutIndices.push_back(i);
-                                    }
-                                }
-                                if (GetSafeVirtualPortIn()) {
-                                    g_manualStopTasks.push_back({"Close Virtual In", "Pending"});
-                                    hasVirtualIn = true;
-                                }
-                            }
-
-                            int tIdx = 0;
-                            for (int i : validOutIndices) {
-                                int curIdx = tIdx; // capture current task index
-                                cleanThreads.emplace_back([i, curIdx]() {
-                                    { std::lock_guard<std::mutex> lock(g_shutdownMutex); g_manualStopTasks[curIdx].status = "..."; }
-                                    ResetSafeVirtualPortsOutIndex(i);
-                                    { std::lock_guard<std::mutex> lock(g_shutdownMutex); g_manualStopTasks[curIdx].status = "OK"; }
-                                });
-                                ::Sleep(1000); // 1s stagger like in shutdown logic
-                                tIdx++;
-                            }
-                            if (hasVirtualIn) {
-                                int curIdx = tIdx;
-                                cleanThreads.emplace_back([curIdx]() {
-                                    { std::lock_guard<std::mutex> lock(g_shutdownMutex); g_manualStopTasks[curIdx].status = "..."; }
-                                    ResetSafeVirtualPortIn();
-                                    { std::lock_guard<std::mutex> lock(g_shutdownMutex); g_manualStopTasks[curIdx].status = "OK"; }
-                                });
-                                ::Sleep(1000);
-                            }
-
-                            for (auto& t : cleanThreads) if (t.joinable()) t.join();
-                            
-                            ClearSafeVirtualPortsOut();
-                            SetConnStatus("Disconnected.");
-                            AddLog(LogSourceType::APP_INFO, "Virtual MIDI ports stopped.");
-                            g_isManualStopping.store(false);
-                            g_isConnecting.store(false);
-                        }).detach();
-                    }
-                    ImGui::PopStyleColor(3);
-                    ImGui::EndDisabled();
-                    ImGui::Spacing();
-                }
-
-                if (!g_isManualStopping.load()) {
-                    ImGui::BeginChild("StatusScrollArea", ImVec2(0, -footerHeight), false, ImGuiWindowFlags_None);
-                    
-                    bool showWmsMessage = false;
-
-                    if (showWmsMessage) {
-                        // Already showed it
-                    } else if (g_pendingMidiStart.load()) {
-                         ImGui::TextWrapped("Queued for connection... (waiting for WMS)");
-                         if (g_midiStatus.load() == MidiServiceStatus::NOT_RESPONDING) {
-                             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
-                             ImGui::TextWrapped("!! MIDI SERVICE NOT RESPONDING !! Check Task Manager.");
-                             ImGui::PopStyleColor();
-                         }
-                    } else if (g_isConnecting.load()) {
-                         std::string curStat = GetConnStatus();
-                         ImGui::TextWrapped("%s", curStat.c_str());
-                         if (g_midiStatus.load() == MidiServiceStatus::NOT_RESPONDING) {
-                             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.5f, 0.0f, 1.0f));
-                             ImGui::TextWrapped("Warning: MIDI Service hang detected. This may take a while.");
-                             ImGui::PopStyleColor();
-                         }
-                    } else if (!connectionLost.load() && !isConnected && GetConnStatus().find("Opening") != std::string::npos) {
-                        std::string curStat = GetConnStatus();
-                        float alignOffset = ImGui::CalcTextSize("Virtual outputs: ").x + 10.0f;
-                        
-                        size_t pipePos = curStat.find('|');
-                        std::string outPart = (pipePos != std::string::npos) ? curStat.substr(0, pipePos) : curStat;
-                        std::string inPart = (pipePos != std::string::npos) ? curStat.substr(pipePos + 1) : "";
-
-                        ImGui::TextColored(lightUI ? ImVec4(0.3f, 0.3f, 0.3f, 1.0f) : ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "Virtual outputs:");
-                        ImGui::SameLine(alignOffset);
-                        ImGui::TextWrapped("%s", outPart.empty() ? "None" : outPart.c_str());
-
-                        if (!inPart.empty()) {
-                            ImGui::TextColored(lightUI ? ImVec4(0.3f, 0.3f, 0.3f, 1.0f) : ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "Virtual inputs:");
-                            ImGui::SameLine(alignOffset);
-                            ImGui::TextWrapped("%s", inPart.c_str());
-                        }
-                    } else if (connectionLost.load()) {
-                        ImGui::TextColored(ImVec4(1.0f, 0.2f, 0.2f, 1.0f), "COM port disconnected!");
-                    } else {
-                        if (isConnected) {
-                            // Discover active ports strictly from successfully loaded physical instances
-                            std::string outsDisp;
-                            auto activeOuts = GetSafeVirtualPortsOut();
-                            for (int i = 0; i < (int)activeOuts.size(); ++i) {
-                                if (activeOuts[i]) {
-                                    if (!outsDisp.empty()) outsDisp += ", ";
-                                    outsDisp += "Out " + std::to_string(i + 1);
-                                }
-                            }
-                            if (outsDisp.empty()) outsDisp = "None";
-                            std::string inDisp = g_portInEnabled.load() ? "In" : "None";
-
-                            // Row 1: Connected Message
-                            std::string succMsg = "Opened " + activeComName + " successfully.";
-                            ImGui::Text("%s", succMsg.c_str());
-
-                            // Row 2: Serial Charge
-                            char chargeBuf[64];
-                            sprintf(chargeBuf, "Serial charge: %3.0f%%", g_chargePercent);
-                            ImVec4 chargeCol = lightUI ? ImVec4(0.0f, 0.45f, 0.0f, 1.0f) : ImVec4(0.6f, 1.0f, 0.6f, 1.0f);
-                            ImGui::TextColored(chargeCol, "%s", chargeBuf);
-
-                            ImGui::Spacing();
-                            ImGui::Separator();
-                            ImGui::Spacing();
-
-                            float alignOffset = ImGui::CalcTextSize("Virtual outputs: ").x + 10.0f;
-
-                            // Row 3: Virtual Outputs
-                            ImGui::TextColored(lightUI ? ImVec4(0.3f, 0.3f, 0.3f, 1.0f) : ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "Virtual outputs:");
-                            ImGui::SameLine(alignOffset);
-                            {
-                                std::string stat = GetConnStatus();
-                                bool stillOpening = !stat.empty() && stat.find("Opening") != std::string::npos;
-                                if (stillOpening) {
-                                    ImGui::TextWrapped("%s", stat.c_str());
-                                } else {
-                                    ImGui::TextWrapped("%s", outsDisp.c_str());
-                                }
-                            }
-
-                            // Row 4: Virtual Inputs
-                            ImGui::TextColored(lightUI ? ImVec4(0.3f, 0.3f, 0.3f, 1.0f) : ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "Virtual inputs:");
-                            ImGui::SameLine(alignOffset); 
-                            ImGui::TextWrapped("%s", inDisp.c_str());
-                        } else {
-                            ImGui::TextWrapped("%s", GetConnStatus().c_str());
-                        }
-                    }
-                    ImGui::EndChild();
-                } else {
-                    ImGui::Dummy(ImVec2(0, footerHeight));
-                }
-
-                if (isConnected) {
-                    ImGui::Spacing();
-                    
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.1f, 0.1f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.9f, 0.2f, 0.2f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.5f, 0.0f, 0.0f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-                    if (ImGui::Button("Panic! (All Notes Off)", ImVec2(ImGui::GetContentRegionAvail().x * 0.5f, 30 * main_scale))) {
-                        for (int p = 1; p <= 5; ++p) {
-                            std::vector<uint8_t> pData;
-                            for (int ch = 0; ch < 16; ++ch) {
-                                pData.insert(pData.end(), { (uint8_t)(0xB0 | ch), 120, 0 });
-                                pData.insert(pData.end(), { (uint8_t)(0xB0 | ch), 123, 0 });
-                                pData.insert(pData.end(), { (uint8_t)(0xB0 | ch), 121, 0 });
-                            }
-                            SendToSerial(p, pData);
-                        }
-                        AddLog(LogSourceType::APP_INFO, "Sent Panic (All Sound/Notes Off, Reset CC) to all ports/channels.");
-                    }
-                    ImGui::PopStyleColor(4);
-
-                    ImGui::SameLine();
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.1f, 0.3f, 0.6f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.2f, 0.4f, 0.8f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.0f, 0.2f, 0.5f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-                    if (ImGui::Button("XG Reset", ImVec2(-1, 30 * main_scale))) {
-                        for (int p = 1; p <= 5; ++p) {
-                            if (!g_portEnabled[p-1].load()) continue;
-                            std::vector<uint8_t> resetMsg = { 0xF0, 0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00, 0xF7 };
-                            SendToSerial(p, resetMsg);
-                        }
-                        AddLog(LogSourceType::APP_INFO, "Sent XG System On Reset to all active ports.");
-                    }
-                    ImGui::PopStyleColor(4);
-                }
-
-                // MIDI Service error block moved up
-
-                ImGui::EndTabItem();
             }
 
-            // ΓöÇΓöÇ Debug View Tab ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
-            if (ImGui::BeginTabItem("Debug View")) {
-                static bool showDebugFilters = false;
-                ImGui::Spacing();
-                
-                if (showDebugFilters) {
-                    ImGui::Columns(2, "DebugFiltersSplit", true);
-                    ImGui::SetColumnWidth(0, 263 * main_scale); // Match connection tab
+            if (ImGui::BeginTabBar("Tabs")) {
+                // Connection Tab
+                if (ImGui::BeginTabItem("Connection")) {
+                    ImGui::Spacing();
 
-                    // LEFT COLUMN: Ports (3x3)
-                    {
-                        // Vertical centering
-                        ImGui::Dummy(ImVec2(0, 10 * main_scale));
-                        
-                        // Horizontal centering offset
-                        float hOffset = 20 * main_scale;
-                        
-                        // Row 1: Out 1, 2, 3
-                        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + hOffset);
-                        for (int i = 0; i < 3; ++i) {
-                            std::string lbl = "Out " + std::to_string(i+1) + "##df";
-                            ImGui::Checkbox(lbl.c_str(), &filterOut[i]);
-                            if (i < 2) ImGui::SameLine();
-                        }
-                        ImGui::Spacing();
-                        // Row 2: Out 4, 5, In
-                        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + hOffset);
-                        for (int i = 3; i < 5; ++i) {
-                            std::string lbl = "Out " + std::to_string(i+1) + "##df";
-                            ImGui::Checkbox(lbl.c_str(), &filterOut[i]);
+                    MidiServiceStatus currentStatus = MidiEngine::Instance().GetDriverStatus();
+                    if (currentStatus == MidiServiceStatus::INITIALIZING) {
+                        ImGui::TextWrapped("Looking for a virtual MIDI cable...");
+                        ImGui::Separator();
+                    } else if (currentStatus == MidiServiceStatus::NOT_RESPONDING || currentStatus == MidiServiceStatus::UNAVAILABLE) {
+                        MidiBackend requested = MidiEngine::Instance().GetRequestedBackend();
+                        auto greenButton = [](const char* label) {
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.1f, 0.5f, 0.1f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.2f, 0.6f, 0.2f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.0f, 0.4f, 0.0f, 1.0f));
+                            bool clicked = ImGui::Button(label);
+                            ImGui::PopStyleColor(3);
+                            return clicked;
+                        };
+
+                        // Dark red in both themes, so the text on it is always light
+                        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.36f, 0.14f, 0.16f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.50f, 0.22f, 0.25f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.60f, 0.28f, 0.31f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.45f, 0.18f, 0.21f, 1.0f));
+                        ImGui::BeginChild("MidiError", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+                        const ImVec4 titleCol(1.0f, 0.6f, 0.6f, 1.0f);
+                        auto tryAgainButton = [&]() {
+                            if (greenButton("Try again")) MidiEngine::Instance().InitDriverStatus(config);
+                        };
+                        auto sbvmidiButton = [&]() {
                             ImGui::SameLine();
+                            if (ImGui::Button("Download sbvmidi")) ShellExecuteA(NULL, "open", "https://springbeats.com/sbvmidi/", NULL, NULL, SW_SHOWNORMAL);
+                        };
+                        if (currentStatus == MidiServiceStatus::NOT_RESPONDING) {
+                            // No "Try again": the engine never calls a service that has hung once
+                            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.0f, 1.0f), "The Windows MIDI Service stopped responding.");
+                            ImGui::TextWrapped("Restart the PC, or end the Windows MIDI Service in Task Manager and reopen ToHost Bridge. Or pick another cable in Settings.");
+                            if (ImGui::Button("Open Task Manager")) ShellExecuteA(NULL, "open", "taskmgr.exe", NULL, NULL, SW_SHOWNORMAL);
+                        } else if (requested == MidiBackend::Wms) {
+                            ImGui::TextColored(titleCol, "Windows MIDI Services didn't start.");
+                            ImGui::TextWrapped("%s Try again, or pick another cable in Settings.", MidiEngine::Instance().GetDriverError().c_str());
+                            tryAgainButton();
+                            ImGui::SameLine();
+                            if (ImGui::Button("About Windows MIDI Services")) ShellExecuteA(NULL, "open", "https://aka.ms/midi", NULL, NULL, SW_SHOWNORMAL);
+                        } else if (requested == MidiBackend::Sbvmidi) {
+                            ImGui::TextColored(titleCol, "Can't find the sbvmidi ports.");
+                            ImGui::TextWrapped("Install sbvmidi, then click Try again.");
+                            tryAgainButton();
+                            sbvmidiButton();
+                        } else {
+                            ImGui::TextColored(titleCol, "No virtual MIDI cable found.");
+                            if (HasWmsBackend()) ImGui::TextWrapped("%s", MidiEngine::Instance().GetDriverError().c_str());
+                            ImGui::TextWrapped("Install sbvmidi, then click Try again. Already have a cable? Select it in Settings.");
+                            tryAgainButton();
+                            sbvmidiButton();
                         }
-                        ImGui::Checkbox("In##df", &filterIn);
+                        ImGui::EndChild();
+                        ImGui::PopStyleColor(5);
+                        ImGui::Separator();
                     }
 
-                    ImGui::NextColumn();
+                    bool portsRunning = MidiEngine::Instance().AnyPortsOpen();
+                    bool isConnected = MidiEngine::Instance().IsConnected();
+                    bool isConnecting = MidiEngine::Instance().IsConnecting();
+                    const bool connectionLost = MidiEngine::Instance().IsConnectionLost();
+                    const bool reconnecting = config.autoReconnect && connectionLost;
 
-                    // RIGHT COLUMN: Controls (3 rows)
-                    // Row 1
-                    ImGui::Checkbox("System Info", &filterSys); ImGui::SameLine();
-                    ImGui::Checkbox("Filter Sync", &filterSync);
-                    
-                    // Row 2
-                    ImGui::Checkbox("Timestamp", &showTimestamp); ImGui::SameLine();
-                    ImGui::Checkbox("Description", &showNames);
-                    
-                    // Row 3
-                    ImGui::Checkbox("Stop Scroll", &stopScroll);
+                    // Is there at least one port to open?
+                    bool anyPortTicked = config.portInEnabled;
+                    bool anyPortUsable = config.portInEnabled && !config.customIn.empty();
+                    for (int i = 0; i < 7; ++i) {
+                        if (!config.portEnabled[i]) continue;
+                        anyPortTicked = true;
+                        if (!config.customOut[i].empty()) anyPortUsable = true;
+                    }
+                    if (config.midiBackend != MidiBackend::Custom) anyPortUsable = anyPortTicked;
 
-                    ImGui::Columns(1);
-                    ImGui::Separator();
-                }
-
-                FilterState currentFilter = {filterSys, filterIn, filterSync, {filterOut[0],filterOut[1],filterOut[2],filterOut[3],filterOut[4]}};
-                size_t currentLogVersion;
-                {
-                    std::lock_guard<std::mutex> lock(g_logMutex);
-                    currentLogVersion = g_logVersion;
-                }
-
-                bool filterChanged = (currentFilter != lastFilterState);
-                bool logChanged    = (currentLogVersion != snapshotLogVersion);
-
-                static float stopScrollCapturedRatio = 1.0f;
-                static bool stopScrollFirstFrame = false;
-
-                if (stopScroll) {
-                    // Just toggled ON ΓÇö capture frozen snapshot now
-                    if (!stopScrollWasOn) {
-                        if (filterChanged || logChanged || cachedSnapshot.empty()) {
-                            RebuildSnapshot();
+                    SectionTitle("COM port");
+                    const float refreshWidth = 80 * main_scale;
+                    bool disableComSelect = isConnected || isConnecting || comPorts.empty();
+                    if (disableComSelect) ImGui::BeginDisabled();
+                    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - refreshWidth - ImGui::GetStyle().ItemSpacing.x);
+                    if (ImGui::BeginCombo("##comport", HasComPort() ? comPorts[selectedComPort] : (comPorts.empty() ? "None" : "Choose"))) {
+                        for (int i = 0; i < static_cast<int>(comPorts.size()); ++i) {
+                            if (ImGui::Selectable(comPorts[i], i == selectedComPort)) {
+                                selectedComPort = i;
+                                config.comPortName = comPortsVec[i];
+                                AppConfigManager::SaveSettings(config);
+                                if (!waitingForPort.empty()) {
+                                    // The user chose another port, so stop waiting for the saved one
+                                    waitingForPort.clear();
+                                    MidiEngine::Instance().SetConnectionStatus("");
+                                }
+                            }
                         }
-                        frozenSnapshot = cachedSnapshot;
-                        stopScrollWasOn = true;
-                        stopScrollFirstFrame = true;
-                        snapshotLogVersion = SIZE_MAX; // force buffer rebuild once
+                        ImGui::EndCombo();
                     }
-                    
-                    // Render frozen snapshot as selectable text area for copying
-                    static std::string frozenBuffer;
-                    if (logChanged || snapshotLogVersion == SIZE_MAX) {
-                        frozenBuffer.clear();
-                        for (auto& l : frozenSnapshot) {
-                            frozenBuffer += (showTimestamp ? (l.timestamp + l.text) : l.text);
-                            if (showNames && !l.cmdName.empty()) frozenBuffer += " " + l.cmdName;
-                            frozenBuffer += "\r\n";
+                    if (disableComSelect) ImGui::EndDisabled();
+
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(isConnected || isConnecting);
+                    if (ImGui::Button("Refresh", ImVec2(refreshWidth, 0))) {
+                        RefreshComPorts();
+                    }
+                    ImGui::EndDisabled();
+
+                    SectionTitle("MIDI ports");
+                    ImGui::BeginDisabled(portsRunning || isConnected || isConnecting);
+                    if (PortToggles("pe", config.portEnabled, config.portInEnabled)) AppConfigManager::SaveSettings(config);
+                    ImGui::EndDisabled();
+
+                    ImGui::Spacing();
+                    ImGui::Spacing();
+                    bool disableConnect = !HasComPort() || !anyPortUsable || isConnected || isConnecting || MidiEngine::Instance().GetDriverStatus() != MidiServiceStatus::AVAILABLE;
+                    float halfBtnWidth = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2.0f;
+
+                    ImGui::BeginDisabled(disableConnect);
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.40f, 0.70f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.48f, 0.80f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.33f, 0.60f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                    if (ImGui::Button("Connect", ImVec2(halfBtnWidth, 30 * main_scale))) {
+                        waitingForPort.clear();
+                        DoConnect();
+                    }
+                    ImGui::PopStyleColor(4);
+                    ImGui::EndDisabled();
+
+                    ImGui::SameLine();
+                    // While connecting, Disconnect asks the connect thread to stop. The
+                    // buttons stay disabled until that thread has actually finished.
+                    const bool waiting = !waitingForPort.empty();
+                    const bool aborting = isConnecting && MidiEngine::Instance().IsAbortRequested();
+                    const bool canCancel = !isConnected && !aborting && (isConnecting || waiting || reconnecting);
+                    ImGui::BeginDisabled((!isConnected && !canCancel) || aborting);
+                    if (ImGui::Button(canCancel ? "Cancel" : "Disconnect", ImVec2(halfBtnWidth, 30 * main_scale))) {
+                        if (isConnecting) {
+                            MidiEngine::Instance().AbortConnect();
+                            MidiEngine::Instance().SetConnectionLost(false); // or it would try again
+                            MidiEngine::Instance().SetConnectionStatus("Cancelling...");
+                        } else if (waiting) {
+                            waitingForPort.clear();
+                            MidiEngine::Instance().SetConnectionStatus("");
+                        } else {
+                            // Also cancels auto-reconnect after the port was lost
+                            RunCloseTask("Disconnecting...", [] { MidiEngine::Instance().DisconnectSerial(); });
                         }
-                        snapshotLogVersion = currentLogVersion;
+                    }
+                    ImGui::EndDisabled();
+
+                    ImGui::Spacing();
+
+                    // Status and controls
+                    float footerHeight = isConnected ? (36.0f * main_scale) : 0.0f;
+
+                    if (!isConnected && MidiEngine::Instance().AnyPortsOpen()) {
+                        ImGui::Spacing();
+                        ImGui::BeginDisabled(isConnecting);
+                        ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.68f, 0.38f, 0.10f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.78f, 0.46f, 0.15f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.5f, 0.2f, 0.0f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                        if (ImGui::Button("Stop virtual ports", ImVec2(-1, 26 * main_scale))) {
+                            RunCloseTask("Closing the virtual ports...", [] {
+                                MidiEngine::Instance().CloseAllPorts();
+                                MidiEngine::Instance().SetConnectionStatus("Disconnected.");
+                                Logger::AddLog(LogSourceType::APP_INFO, "Virtual MIDI ports closed.");
+                            });
+                        }
+                        ImGui::PopStyleColor(4);
+                        ImGui::EndDisabled();
+                        ImGui::Spacing();
                     }
 
-                    ImGui::BeginChild("LogRegion", ImVec2(0, -ImGui::GetTextLineHeightWithSpacing() * 2.5f), true);
-                    if (stopScrollFirstFrame) {
-                        ImGui::SetScrollY(ImGui::GetScrollMaxY());
-                        stopScrollFirstFrame = false;
+                    // Nothing to say while the message above the controls covers it
+                    const bool showStatus = currentStatus == MidiServiceStatus::AVAILABLE || isConnected || isConnecting ||
+                                            connectionLost || !MidiEngine::Instance().GetConnectionStatus().empty();
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::GetStyleColorVec4(ImGuiCol_ScrollbarBg));
+                    ImGui::BeginChild("StatusScrollArea", ImVec2(0, -footerHeight), showStatus ? ImGuiChildFlags_Borders : ImGuiChildFlags_None,
+                                      showStatus ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoBackground);
+                    ImGui::PopStyleColor();
+                    if (isConnecting) {
+                        std::string curStat = MidiEngine::Instance().GetConnectionStatus();
+                        ImGui::TextWrapped("%s", curStat.c_str());
+                    } else if (connectionLost) {
+                        const std::string lostPort = MidiEngine::Instance().GetActiveComName();
+                        // A failed reconnect leaves its own message
+                        std::string curStat = MidiEngine::Instance().GetConnectionStatus();
+                        if (curStat.empty() || curStat == "COM port disconnected!") curStat = lostPort + " was disconnected.";
+                        ImGui::PushStyleColor(ImGuiCol_Text, config.lightUI ? ImVec4(0.75f, 0.0f, 0.0f, 1.0f) : ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
+                        ImGui::TextWrapped("%s", curStat.c_str());
+                        ImGui::PopStyleColor();
+                        ImGui::TextWrapped(reconnecting
+                            ? "It will reconnect when %s is back."
+                            : "Plug %s back in, then click Connect.", lostPort.c_str());
+                    } else if (isConnected) {
+                        ImGui::PushFont(g_boldFont);
+                        ImGui::Text("Connected to %s", MidiEngine::Instance().GetActiveComName().c_str());
+                        ImGui::PopFont();
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("Cable: %s", MidiBackendName(MidiEngine::Instance().GetActiveBackend()));
+
+                        char chargeBuf[64];
+                        snprintf(chargeBuf, sizeof(chargeBuf), "Serial load: %.0f%%", MidiEngine::Instance().GetChargePercent());
+                        ImVec4 chargeCol = config.lightUI ? ImVec4(0.0f, 0.45f, 0.0f, 1.0f) : ImVec4(0.6f, 1.0f, 0.6f, 1.0f);
+                        ImGui::TextColored(chargeCol, "%s", chargeBuf);
+
+                        // Up to 4 per row, like the buttons above: 8 ports fit without scrolling
+                        const std::vector<std::string> ports = MidiEngine::Instance().GetOpenPortNames();
+                        float widest = 1.0f;
+                        for (const auto& name : ports) widest = (std::max)(widest, ImGui::CalcTextSize(name.c_str()).x);
+                        const float cell = ImGui::GetTreeNodeToLabelSpacing() + widest;
+                        const int columns = std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x / cell), 1, 4);
+                        ImGui::Spacing();
+                        if (ImGui::BeginTable("OpenPorts", columns, ImGuiTableFlags_NoPadInnerX)) {
+                            for (const auto& name : ports) {
+                                ImGui::TableNextColumn();
+                                ImGui::BulletText("%s", name.c_str());
+                            }
+                            ImGui::EndTable();
+                        }
+                    } else {
+                        const std::string curStat = MidiEngine::Instance().GetConnectionStatus();
+                        if (!curStat.empty()) {
+                            ImGui::TextWrapped("%s", curStat.c_str());
+                            ImGui::Spacing();
+                        }
+                        // What is missing before Connect works, or how to start
+                        if (currentStatus != MidiServiceStatus::AVAILABLE) {
+                            // the message above the controls covers it
+                        } else if (comPorts.empty()) {
+                            ImGui::TextWrapped("No COM port found. Plug in your serial adapter and click Refresh.");
+                        } else if (waiting) {
+                            ImGui::TextWrapped("Plug it in to connect, or choose another port.");
+                        } else if (!HasComPort()) {
+                            ImGui::TextWrapped("%s isn't plugged in. Plug it in and click Refresh, or choose another port.", config.comPortName.c_str());
+                        } else if (!anyPortTicked) {
+                            ImGui::TextWrapped("Turn on at least one port above.");
+                        } else if (!anyPortUsable) {
+                            ImGui::TextWrapped("Choose your cable's ports in Settings first.");
+                        } else if (curStat.empty()) {
+                            ImGui::TextWrapped("1. Set the switch on the back of your synth to PC-2.");
+                            ImGui::TextWrapped("2. Choose its COM port and turn on the MIDI ports you need.");
+                            ImGui::TextWrapped("3. Click Connect.");
+                            if (config.midiBackend == MidiBackend::Custom) ImGui::TextWrapped("4. In your DAW, use your cable's ports.");
+                            else ImGui::TextWrapped("4. In your DAW, use \"%s Out 1\" and up, and \"%s In\".", config.baseName, config.baseName);
+                        }
                     }
-                    ImGui::InputTextMultiline("##frozenView", (char*)frozenBuffer.c_str(), frozenBuffer.size(), ImVec2(-1, -1), ImGuiInputTextFlags_ReadOnly);
                     ImGui::EndChild();
-                } else {
-                    // Stop scroll turned OFF ΓÇö resume live view
-                    if (stopScrollWasOn) {
-                        stopScrollWasOn = false;
-                        snapshotLogVersion = SIZE_MAX; // force live rebuild
+
+                    if (isConnected) {
+                        ImGui::Spacing();
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.70f, 0.22f, 0.24f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.80f, 0.28f, 0.30f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.5f, 0.0f, 0.0f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                        if (ImGui::Button("Panic! (All Notes Off)", ImVec2(ImGui::GetContentRegionAvail().x * 0.5f, 26 * main_scale))) {
+                            MidiEngine::Instance().SendPanic();
+                        }
+                        ImGui::PopStyleColor(4);
+
+                        ImGui::SameLine();
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.40f, 0.70f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.48f, 0.80f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.0f, 0.2f, 0.5f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                        if (ImGui::Button("XG Reset", ImVec2(-1, 26 * main_scale))) {
+                            MidiEngine::Instance().SendXgReset(config);
+                        }
+                        ImGui::PopStyleColor(4);
                     }
 
-                    if (filterChanged || logChanged) {
+                    ImGui::EndTabItem();
+                }
+
+                // Debug View Tab
+                if (ImGui::BeginTabItem("Debug View")) {
+                    static bool showDebugFilters = false;
+                    ImGui::Spacing();
+
+                    if (showDebugFilters) {
+
+                        // Ports (Out 1..7, In)
+                        PortToggles("df", filterState.out, filterState.in_);
+                        ImGui::Checkbox("System", &filterState.sys); ImGui::SameLine();
+                        ImGui::Checkbox("Hide clock", &filterState.sync); ImGui::SameLine();
+                        ImGui::Checkbox("Timestamp", &showTimestamp); ImGui::SameLine();
+                        ImGui::Checkbox("Description", &showNames);
+                        ImGui::Spacing();
+                    }
+
+                    size_t currentLogVersion = Logger::GetLogVersion();
+                    bool filterChanged = (filterState != lastFilterState);
+                    bool logChanged    = (currentLogVersion != snapshotLogVersion);
+
+                    // Copying the log blocks the MIDI threads that write to it, so do it at most 10 times a second
+                    auto snapshotNow = std::chrono::steady_clock::now();
+                    bool rebuilt = false;
+                    if (filterChanged || (!logPaused && logChanged && snapshotNow - lastSnapshotTime >= std::chrono::milliseconds(100))) {
                         RebuildSnapshot();
+                        lastSnapshotTime = snapshotNow;
+                        rebuilt = true;
                     }
 
                     ImGui::BeginChild("LogRegion", ImVec2(0, -ImGui::GetTextLineHeightWithSpacing() * 1.8f), true, ImGuiWindowFlags_HorizontalScrollbar);
-                    for (const auto& line : cachedSnapshot) {
+                    // Follow new messages, unless the user scrolled up
+                    const bool atBottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f;
+                    if (cachedSnapshot.empty()) ImGui::TextDisabled("No messages yet.");
+                    ImGuiListClipper clipper;
+                    clipper.Begin(static_cast<int>(cachedSnapshot.size()));
+                    while (clipper.Step()) for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+                        const LogEntry& line = cachedSnapshot[row];
                         ImVec4 drawCol;
                         switch (line.source) {
-                            case LogSourceType::APP_INFO:    drawCol = colSys; break;
+                            case LogSourceType::APP_INFO:    drawCol = config.colSys; break;
                             case LogSourceType::COM_IN:      
-                            case LogSourceType::COM_IN_SYNC: drawCol = colIn; break;
-                            case LogSourceType::APP_OUT_1:   drawCol = colOut[0]; break;
-                            case LogSourceType::APP_OUT_2:   drawCol = colOut[1]; break;
-                            case LogSourceType::APP_OUT_3:   drawCol = colOut[2]; break;
-                            case LogSourceType::APP_OUT_4:   drawCol = colOut[3]; break;
-                            case LogSourceType::APP_OUT_5:   drawCol = colOut[4]; break;
+                            case LogSourceType::COM_IN_SYNC: drawCol = config.colIn; break;
+                            case LogSourceType::APP_OUT_1:   drawCol = config.colOut[0]; break;
+                            case LogSourceType::APP_OUT_2:   drawCol = config.colOut[1]; break;
+                            case LogSourceType::APP_OUT_3:   drawCol = config.colOut[2]; break;
+                            case LogSourceType::APP_OUT_4:   drawCol = config.colOut[3]; break;
+                            case LogSourceType::APP_OUT_5:   drawCol = config.colOut[4]; break;
+                            case LogSourceType::APP_OUT_6:   drawCol = config.colOut[5]; break;
+                            case LogSourceType::APP_OUT_7:   drawCol = config.colOut[6]; break;
                             default: drawCol = ImVec4(1, 1, 1, 1); break;
                         }
 
@@ -2013,216 +1040,311 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
                             ImGui::TextColored(drawCol, "%s", display.c_str());
                     }
 
-                    // Auto-scroll only on new items
-                    bool hasNewItems = logChanged && !filterChanged;
-                    if (hasNewItems) {
+                    static bool jumpToEnd = false; // after Resume
+                    if ((rebuilt && atBottom) || jumpToEnd) {
+                        jumpToEnd = false;
                         ImGui::SetScrollHereY(1.0f);
-                        lastRenderedVersion = currentLogVersion;
+                    }
+
+                    ImGui::EndChild();
+
+                    ImGui::Separator();
+                    if (ImGui::Button("Clear")) {
+                        Logger::ClearLogs();
+                        cachedSnapshot.clear();
+                        pausedLog.clear();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button(logPaused ? "Resume" : "Pause", ImVec2(70 * main_scale, 0))) {
+                        logPaused = !logPaused;
+                        pausedLog.clear();
+                        if (logPaused) {
+                            FilterState everything;
+                            everything.sync = false;
+                            pausedLog = Logger::BuildSnapshot(everything);
+                        } else {
+                            jumpToEnd = true;
+                        }
+                        RebuildSnapshot();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Copy")) {
+                        std::string all;
+                        for (const auto& l : cachedSnapshot) {
+                            if (showTimestamp) all += l.timestamp;
+                            all += l.text;
+                            if (showNames && !l.cmdName.empty()) all += " " + l.cmdName;
+                            all += "\r\n";
+                        }
+                        ImGui::SetClipboardText(all.c_str());
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button(showDebugFilters ? "Hide filters" : "Show filters")) {
+                        showDebugFilters = !showDebugFilters;
+                    }
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(!MidiEngine::Instance().IsConnected());
+                    if (ImGui::Button("Get synth info")) {
+                        MidiEngine::Instance().QuerySynthIdentity();
+                    }
+                    ImGui::EndDisabled();
+
+                    ImGui::EndTabItem();
+                }
+
+                // Settings Tab
+                if (ImGui::BeginTabItem("Settings")) {
+                    bool settingsChanged = false;
+                    // If the window cannot be tall enough, only this part scrolls
+                    ImGui::BeginChild("SettingsScroll");
+
+                    if (ImGui::BeginTable("Options", 2)) {
+                        ImGui::TableNextColumn();
+                        SectionTitle("Window");
+                        if (ImGui::Checkbox("Start with Windows", &config.startWithWindows)) {
+                            AppConfigManager::SetStartWithWindowsRegistry(config.startWithWindows);
+                            settingsChanged = true;
+                        }
+                        if (ImGui::Checkbox("Start in the system tray", &config.startMinimized)) settingsChanged = true;
+                        if (ImGui::Checkbox("Minimize to the system tray", &config.reduceToTray)) settingsChanged = true;
+                        if (ImGui::Checkbox("Stay on top", &config.stayOnTop)) {
+                            SetWindowPos(hwnd, config.stayOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                            settingsChanged = true;
+                        }
+                        if (ImGui::Checkbox("Light mode", &config.lightUI)) {
+                            ApplyTheme(hwnd, config.lightUI);
+                            AppConfigManager::SwitchLogColors(config, config.lightUI);
+                            settingsChanged = true;
+                        }
+
+                        ImGui::TableNextColumn();
+                        SectionTitle("Connection");
+                        if (ImGui::Checkbox("Connect when the app starts", &config.autoStartVirtualMidi)) settingsChanged = true;
+                        if (ImGui::Checkbox("Reconnect automatically", &config.autoReconnect)) settingsChanged = true;
+                        if (ImGui::Checkbox("Pass MIDI clock and sync", &config.transmitSync)) {
+                            MidiEngine::Instance().SetPassSync(config.transmitSync);
+                            settingsChanged = true;
+                        }
+                        if (ImGui::Checkbox("Detect the synth model", &config.autoGetSynthInfo)) settingsChanged = true;
+                        ImGui::EndTable();
+                    }
+
+                    // Virtual MIDI cable
+                    SectionTitle("Virtual MIDI cable");
+                    {
+                        bool portsBusy = MidiEngine::Instance().AnyPortsOpen() || MidiEngine::Instance().IsConnected() ||
+                                         MidiEngine::Instance().IsConnecting() ||
+                                         MidiEngine::Instance().GetDriverStatus() == MidiServiceStatus::INITIALIZING;
+
+                        std::vector<MidiBackend> choices = { MidiBackend::Auto };
+                        if (HasWmsBackend()) choices.push_back(MidiBackend::Wms);
+                        choices.push_back(MidiBackend::Sbvmidi);
+                        choices.push_back(MidiBackend::Custom);
+
+                        ImGui::BeginDisabled(portsBusy);
+                        ImGui::SetNextItemWidth(205 * main_scale);
+                        if (ImGui::BeginCombo("##backend", MidiBackendName(config.midiBackend))) {
+                            for (MidiBackend b : choices) {
+                                if (ImGui::Selectable(MidiBackendName(b), config.midiBackend == b) && config.midiBackend != b) {
+                                    config.midiBackend = b;
+                                    if (b == MidiBackend::Custom) RefreshMidiDeviceLists();
+                                    MidiEngine::Instance().InitDriverStatus(config);
+                                    settingsChanged = true;
+                                }
+                            }
+                            ImGui::EndCombo();
+                        }
+                        ImGui::EndDisabled();
+                        if (portsBusy && MidiEngine::Instance().AnyPortsOpen()) {
+                            ImGui::SameLine();
+                            ImGui::TextDisabled("(stop the ports to change this)");
+                        } else if (config.midiBackend == MidiBackend::Custom) {
+                            ImGui::SameLine();
+                            if (ImGui::Button("Refresh ports")) RefreshMidiDeviceLists();
+                        } else if (config.midiBackend == MidiBackend::Auto && MidiEngine::Instance().GetDriverStatus() == MidiServiceStatus::AVAILABLE) {
+                            ImGui::SameLine();
+                            ImGui::TextDisabled("In use: %s", MidiBackendName(MidiEngine::Instance().GetActiveBackend()));
+                        }
+
+                        switch (config.midiBackend) {
+                            case MidiBackend::Auto:
+                                ImGui::TextWrapped(HasWmsBackend()
+                                    ? "Uses Windows MIDI Services, or sbvmidi if that doesn't work."
+                                    : "Uses sbvmidi. Windows MIDI Services needs 64-bit Windows 11 25H2.");
+                                break;
+                            case MidiBackend::Wms:
+                                ImGui::TextWrapped("ToHost Bridge creates the ports itself. You don't need to install anything.");
+                                break;
+                            case MidiBackend::Sbvmidi:
+                                ImGui::TextWrapped("In your music software, Springbeats vMIDI1 to 7 are Out 1 to 7, and vMIDI8 is In.");
+                                break;
+                            case MidiBackend::Custom:
+                                ImGui::TextWrapped("For each Out, pick the port that receives what your DAW plays. For In, pick the port that leads back to your DAW.");
+                                break;
+                        }
+
+                        if (config.midiBackend == MidiBackend::Custom) {
+                            ImGui::BeginDisabled(portsBusy);
+                            auto deviceCombo = [&](const char* label, std::string& value, const std::vector<std::string>& devices) {
+                                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Out 7").x - ImGui::GetStyle().ItemInnerSpacing.x);
+                                if (ImGui::BeginCombo(label, value.empty() ? "(not used)" : value.c_str())) {
+                                    if (ImGui::Selectable("(not used)", value.empty())) { value.clear(); settingsChanged = true; }
+                                    for (const auto& d : devices) {
+                                        if (ImGui::Selectable(d.c_str(), d == value)) { value = d; settingsChanged = true; }
+                                    }
+                                    ImGui::EndCombo();
+                                }
+                            };
+                            // Out 1-4 on the left, Out 5-7 and In on the right
+                            if (ImGui::BeginTable("CablePorts", 2)) {
+                                for (int cell = 0; cell < 8; ++cell) {
+                                    ImGui::TableNextColumn();
+                                    const int i = cell / 2 + (cell % 2) * 4;
+                                    if (i == 7) {
+                                        deviceCombo("In##custom", config.customIn, midiOutDevices);
+                                    } else {
+                                        std::string lbl = "Out " + std::to_string(i + 1) + "##custom";
+                                        deviceCombo(lbl.c_str(), config.customOut[i], midiInDevices);
+                                    }
+                                }
+                                ImGui::EndTable();
+                            }
+                            ImGui::EndDisabled();
+
+                            // Same cable on both sides would feed the synth's output back into it
+                            bool loop = false;
+                            for (int i = 0; i < 7 && !config.customIn.empty(); ++i) {
+                                if (config.customOut[i] == config.customIn) loop = true;
+                            }
+                            if (loop) {
+                                ImGui::TextColored(config.lightUI ? ImVec4(0.65f, 0.3f, 0.0f, 1.0f) : ImVec4(1.0f, 0.6f, 0.0f, 1.0f),
+                                    "In and Out share a port, so the synth would get its own data back.");
+                            }
+                        }
+                    }
+                    SectionTitle("Debug View colors");
+
+                    if (ImGui::BeginTable("Colors", 5)) {
+                        auto colorBox = [&](const char* label, ImVec4& color) {
+                            ImGui::TableNextColumn();
+                            if (ImGui::ColorEdit4(label, &color.x, ImGuiColorEditFlags_NoInputs)) saveWhenReleased = true;
+                        };
+                        for (int i = 0; i < 7; ++i) colorBox(("Out " + std::to_string(i + 1)).c_str(), config.colOut[i]);
+                        colorBox("In", config.colIn);
+                        colorBox("System", config.colSys);
+                        ImGui::EndTable();
+                    }
+                    if (config.midiBackend == MidiBackend::Custom) {
+                        ownCableContentH = static_cast<int>(std::ceil(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y));
+                        ownCableMissingH = ownCableContentH - static_cast<int>(ImGui::GetWindowHeight());
                     }
                     ImGui::EndChild();
+
+                    if (settingsChanged) {
+                        AppConfigManager::SaveSettings(config);
+                    }
+
+                    ImGui::EndTabItem();
                 }
 
-                ImGui::Separator();
-                if (ImGui::Button("Clear Logs")) {
-                    std::lock_guard<std::mutex> lock(g_logMutex);
-                    for (int i = 0; i < LOG_SOURCE_COUNT; ++i) g_logBySource[i].clear();
-                    g_logVersion++;
-                    cachedSnapshot.clear();
-                    frozenSnapshot.clear();
-                }
-                ImGui::SameLine();
-                if (ImGui::Button(showDebugFilters ? "Hide filters" : "Show filters")) {
-                    showDebugFilters = !showDebugFilters;
-                }
-                ImGui::SameLine();
-            if (ImGui::Button("Get synth info")) {
-                if (GetSafeSerialPort() && GetSafeSerialPort()->IsOpen()) {
-                    std::vector<uint8_t> stdId = { 0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7 };
-                    if(auto sp2 = GetSafeSerialPort()) sp2->Write(stdId);
-                    AddLog(LogSourceType::APP_INFO, "[System] " + BytesToHex(stdId), false, "(Identity Request)");
-                    {
-                        std::lock_guard<std::mutex> lock(g_synthNameOverlayMutex);
-                        g_detectedSynth = "";
-                        g_waitingForIdentity = true;
-                    }
-                    std::thread([&]() {
-                        Sleep(2000);
-                        if (g_waitingForIdentity) {
-                            std::lock_guard<std::mutex> lock(g_synthNameOverlayMutex);
-                            if (g_detectedSynth == "") g_detectedSynth = "";
-                            g_waitingForIdentity = false;
+                // About Tab
+                if (ImGui::BeginTabItem("About")) {
+                    ImGui::Spacing();
+                    ImGui::Spacing();
+
+                    ImGui::TextWrapped("Connects Yamaha synths with a TO HOST serial port to Windows.");
+                    ImGui::Spacing();
+                    ImGui::TextWrapped("All 7 Out ports share one 38,400 baud serial cable, so you can play every part of a multi-port synth. You don't need Yamaha's old CBX driver.");
+                    ImGui::Spacing();
+                    ImGui::TextWrapped("The virtual ports come from Windows MIDI Services, sbvmidi or your own cable. sbvmidi is made by Springbeats and free for end users under the Springbeats license.");
+                    ImGui::Spacing();
+                    ImGui::Text("Made by");
+                    ImGui::SameLine();
+                    ImGui::TextColored(
+                        config.lightUI ? ImVec4(0.0f, 0.2f, 0.6f, 1.0f) : ImVec4(0.4f, 0.8f, 1.0f, 1.0f),
+                        "Maxime Coppola");
+                    ImGui::Spacing();
+                    if (HasWmsBackend()) {
+                        if (ImGui::Button("aka.ms/midi")) {
+                            ShellExecuteA(NULL, "open", "https://aka.ms/midi", NULL, NULL, SW_SHOWNORMAL);
                         }
-                    }).detach();
-                } else {
-                    std::lock_guard<std::mutex> lock(g_synthNameOverlayMutex);
-                    g_detectedSynth = "Port Closed";
-                }
-            }
-                ImGui::EndTabItem();
-            }
-
-            // ΓöÇΓöÇ Settings Tab ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
-            if (ImGui::BeginTabItem("Settings")) {
-                ImGui::Spacing();
-                
-                bool settingsChanged = false;
-
-                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 3.0f * main_scale));
-
-                if (ImGui::Checkbox("Reduce to System Tray on minimize", &g_reduceToTray)) settingsChanged = true;
-                if (ImGui::Checkbox("Start with Windows", &startWithWindows)) {
-                    SetStartWithWindowsRegistry(startWithWindows);
-                    settingsChanged = true;
-                }
-                if (ImGui::Checkbox("Stay on top", &stayOnTop)) {
-                    SetWindowPos(hwnd, stayOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-                    settingsChanged = true;
-                }
-                if (ImGui::Checkbox("Start minimized", &startMinimized)) settingsChanged = true;                if (ImGui::Checkbox("Light UI", &lightUI)) {
-                    if (lightUI) {
-                        ImGui::StyleColorsLight();
-                        ImGui::GetStyle().Colors[ImGuiCol_Text]         = ImVec4(0.00f, 0.00f, 0.00f, 1.00f);
-                        ImGui::GetStyle().Colors[ImGuiCol_WindowBg]     = ImVec4(0.95f, 0.95f, 0.95f, 1.00f);
-                        ImGui::GetStyle().Colors[ImGuiCol_ChildBg]      = ImVec4(1.00f, 1.00f, 1.00f, 0.50f);
-                        ImGui::GetStyle().Colors[ImGuiCol_Border]       = ImVec4(0.00f, 0.00f, 0.00f, 0.15f);
-                        ImGui::GetStyle().Colors[ImGuiCol_Button]       = ImVec4(0.85f, 0.85f, 0.88f, 1.00f);
-                        ImGui::GetStyle().Colors[ImGuiCol_ButtonHovered]= ImVec4(0.75f, 0.75f, 0.78f, 1.00f);
-                        ImGui::GetStyle().Colors[ImGuiCol_ButtonActive] = ImVec4(0.65f, 0.65f, 0.68f, 1.00f);
-                        
-                        // Switch to High-Contrast Light Mode Defaults
-                        colSys    = ImVec4(0.20f, 0.20f, 0.20f, 1.00f); // Darker gray
-                        colIn     = ImVec4(0.00f, 0.30f, 0.60f, 1.00f); // Deep blue
-                        colOut[0] = ImVec4(0.80f, 0.00f, 0.00f, 1.00f); // Bold red
-                        colOut[1] = ImVec4(0.65f, 0.30f, 0.00f, 1.00f); // Deep orange
-                        colOut[2] = ImVec4(0.00f, 0.50f, 0.00f, 1.00f); // Deep green
-                        colOut[3] = ImVec4(0.50f, 0.00f, 0.50f, 1.00f); // Purple
-                        colOut[4] = ImVec4(0.00f, 0.40f, 0.40f, 1.00f); // Teal
-                        colOut[5] = ImVec4(0.00f, 0.00f, 0.60f, 1.00f); // Dark blue
-                        colOut[6] = ImVec4(0.60f, 0.00f, 0.30f, 1.00f); // Deep pink
-                        colOut[7] = ImVec4(0.00f, 0.00f, 0.00f, 1.00f); // Black
-                    } else {
-                        ImGui::StyleColorsDark();
-                        // Restore Vibrant Dark Mode Defaults
-                        colSys  = ImVec4(0.60f, 0.60f, 0.60f, 1.00f);
-                        colIn   = ImVec4(0.40f, 0.80f, 1.00f, 1.00f);
-                        colOut[0] = ImVec4(1.00f, 0.40f, 0.40f, 1.00f);
-                        colOut[1] = ImVec4(1.00f, 0.80f, 0.40f, 1.00f);
-                        colOut[2] = ImVec4(0.40f, 1.00f, 0.40f, 1.00f);
-                        colOut[3] = ImVec4(0.80f, 0.40f, 1.00f, 1.00f);
-                        colOut[4] = ImVec4(0.40f, 1.00f, 1.00f, 1.00f);
+                        ImGui::SameLine();
                     }
-                    settingsChanged = true;
-                }
-                
-                if (ImGui::Checkbox("Auto-start Virtual MIDI on launch", &autoStartVirtualMidi)) settingsChanged = true;
-                if (ImGui::Checkbox("Auto-reconnect dropped COM port", &autoReconnect)) settingsChanged = true;
-                if (ImGui::Checkbox("Transmit Sync Data", &g_transmitSync)) settingsChanged = true;
-                if (ImGui::Checkbox("Query device info at connection", (bool*)&g_autoGetSynthInfo)) settingsChanged = true;
-                
-                ImGui::PopStyleVar();
-                ImGui::Dummy(ImVec2(0, 5.0f));
-                
-                ImGui::Separator();
-                ImGui::Text("Debug View Colors");
-                ImGui::Spacing();
-                
-                ImGui::Columns(4, nullptr, false);
-                float colWidth = 120 * main_scale;
-                for (int i=0; i<4; i++) ImGui::SetColumnWidth(i, colWidth);
-                
-                // Row 1: Out 1, 2, 3, 4
-                if (ImGui::ColorEdit4("Out 1", (float*)&colOut[0], ImGuiColorEditFlags_NoInputs)) settingsChanged = true;
-                ImGui::NextColumn();
-                if (ImGui::ColorEdit4("Out 2", (float*)&colOut[1], ImGuiColorEditFlags_NoInputs)) settingsChanged = true;
-                ImGui::NextColumn();
-                if (ImGui::ColorEdit4("Out 3", (float*)&colOut[2], ImGuiColorEditFlags_NoInputs)) settingsChanged = true;
-                ImGui::NextColumn();
-                if (ImGui::ColorEdit4("Out 4", (float*)&colOut[3], ImGuiColorEditFlags_NoInputs)) settingsChanged = true;
-                ImGui::NextColumn();
-                
-                // Row 2: Out 5, In, System
-                if (ImGui::ColorEdit4("Out 5", (float*)&colOut[4], ImGuiColorEditFlags_NoInputs)) settingsChanged = true;
-                ImGui::NextColumn();
-                if (ImGui::ColorEdit4("In", (float*)&colIn, ImGuiColorEditFlags_NoInputs)) settingsChanged = true;
-                ImGui::NextColumn();
-                if (ImGui::ColorEdit4("System", (float*)&colSys, ImGuiColorEditFlags_NoInputs)) settingsChanged = true;
-                ImGui::NextColumn();
-                
-                ImGui::Columns(1);
-
-                if (settingsChanged) {
-                    std::string cName = "";
-                    if (!comPortsVec.empty() && selectedComPort >= 0 && selectedComPort < (int)comPortsVec.size()) {
-                        cName = comPortsVec[selectedComPort];
+                    if (ImGui::Button("springbeats.com/sbvmidi")) {
+                        ShellExecuteA(NULL, "open", "https://springbeats.com/sbvmidi/", NULL, NULL, SW_SHOWNORMAL);
                     }
-                    SaveSettings(cName, baseNameBuf, autoStartVirtualMidi, startWithWindows, autoReconnect, startToTray, colSys, colIn, colOut, stayOnTop, startMinimized, lightUI);
+
+                    ImGui::EndTabItem();
                 }
-                
-                ImGui::EndTabItem();
+
+                ImGui::EndTabBar();
             }
-            ImGui::EndTabBar();
+            ImGui::End();
         }
-        ImGui::End();
 
-        // Fake progress bar overlay explicitly removed as per user request.
-    } // Close the UI 'else' block
+        ImGui::Render();
+        const float clear_color_with_alpha[4] = { clear_color.x * clear_color.w, clear_color.y * clear_color.w, clear_color.z * clear_color.w, clear_color.w };
+        g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
+        g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_color_with_alpha);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
-    // Rendering
-    ImGui::Render();
-    const float clear_color_with_alpha[4] = { clear_color.x * clear_color.w, clear_color.y * clear_color.w, clear_color.z * clear_color.w, clear_color.w };
-    g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
-    g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_color_with_alpha);
-    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        HRESULT hr = g_pSwapChain->Present(1, 0);
+        g_SwapChainOccluded = (hr == DXGI_STATUS_OCCLUDED);
+        // After a graphics driver update or crash. Present then returns at once, every time.
+        if (FAILED(hr)) g_deviceLost = true;
 
-    HRESULT hr = g_pSwapChain->Present(1, 0);
-    g_SwapChainOccluded = (hr == DXGI_STATUS_OCCLUDED);
-} // Close the while loop (started at line 1042)
-
-// Exit Cleanup: Silence all and stop playback
-if (isConnected && GetSafeSerialPort() && GetSafeSerialPort()->IsOpen()) {
-    for (int p = 1; p <= 5; ++p) {
-        std::vector<uint8_t> quiet;
-        for (int ch = 0; ch < 16; ++ch) {
-            quiet.insert(quiet.end(), { (uint8_t)(0xB0 | ch), 0x7B, 0x00 });
-        }
-        quiet.push_back(0xFC); // MIDI Stop
-        SendToSerial(p, quiet);
+        windowGrowth.Update(hwnd, ownCableContentH, ownCableMissingH);
     }
-    
-    // Also send MIDI Stop to virtual Input if active
-    if (auto vpi = GetSafeVirtualPortIn()) {
-        vpi->SendMidi({ 0xFC });
+
+    // Exit Cleanup: Silence and stop
+    if (!g_stuckAtExit.load()) {
+        if (MidiEngine::Instance().IsConnected()) MidiEngine::Instance().SendPanic(true);
+        if (!MidiEngine::Instance().Shutdown()) g_stuckAtExit.store(true);
     }
+
+    if (saveWhenReleased) AppConfigManager::SaveSettings(config);
+    else AppConfigManager::SaveImguiIniToSettings();
+    if (g_stuckAtExit.load()) {
+        // The stuck thread still holds the engine, so a normal exit would wait for it forever
+        Logger::AddLog(LogSourceType::APP_INFO, "The MIDI ports did not close in time. Exiting anyway.");
+        Logger::Stop();
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+
+    TextRender::Shutdown();
+    if (io.BackendRendererUserData) ImGui_ImplDX11_Shutdown();
+    ImGui_ImplWin32_Shutdown();
+    ImGui::DestroyContext();
+
+    CleanupDeviceD3D();
+    ::DestroyWindow(hwnd);
+    ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
+
+    if (!AppConfigManager::IsWindows10OrGreater()) {
+        CoUninitialize();
+    }
+    if (g_hInstanceMutex) {
+        CloseHandle(g_hInstanceMutex);
+        g_hInstanceMutex = NULL;
+    }
+
+    return 0;
 }
 
-ResetSafeSerialPort();
-ClearSafeVirtualPortsOut();
-ResetSafeVirtualPortIn();
+bool CreateDeviceD3D(HWND hWnd) {
+    HMODULE hD3D11 = LoadLibraryA("d3d11.dll");
+    if (!hD3D11) return false;
 
-if (g_sharedMidiSession) {
-    try { g_sharedMidiSession.Close(); } catch (...) {}
-    g_sharedMidiSession = nullptr;
-}
+    typedef HRESULT(WINAPI* PFND3D11CreateDeviceAndSwapChain)(
+        IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
+        const D3D_FEATURE_LEVEL*, UINT, UINT,
+        const DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**,
+        ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
 
-// Persist imgui layout into settings.ini before destroying context
-SaveImguiIniToSettings();
+    auto pD3D11CreateDeviceAndSwapChain = reinterpret_cast<PFND3D11CreateDeviceAndSwapChain>(GetProcAddress(hD3D11, "D3D11CreateDeviceAndSwapChain"));
+    if (!pD3D11CreateDeviceAndSwapChain) return false;
 
-ImGui_ImplDX11_Shutdown();
-ImGui_ImplWin32_Shutdown();
-ImGui::DestroyContext();
-
-CleanupDeviceD3D();
-::DestroyWindow(hwnd);
-::UnregisterClassW(wc.lpszClassName, wc.hInstance);
-
-return 0;
-}
-
-
-bool CreateDeviceD3D(HWND hWnd)
-{
-    DXGI_SWAP_CHAIN_DESC sd;
-    ZeroMemory(&sd, sizeof(sd));
+    DXGI_SWAP_CHAIN_DESC sd = {};
     sd.BufferCount = 2;
     sd.BufferDesc.Width = 0;
     sd.BufferDesc.Height = 0;
@@ -2239,57 +1361,85 @@ bool CreateDeviceD3D(HWND hWnd)
 
     UINT createDeviceFlags = 0;
     D3D_FEATURE_LEVEL featureLevel;
-    const D3D_FEATURE_LEVEL featureLevelArray[2] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0, };
-    HRESULT res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, createDeviceFlags, featureLevelArray, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &featureLevel, &g_pd3dDeviceContext);
-    if (res == DXGI_ERROR_UNSUPPORTED)
-        res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, createDeviceFlags, featureLevelArray, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &featureLevel, &g_pd3dDeviceContext);
+    const D3D_FEATURE_LEVEL featureLevelArray[2] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
+    HRESULT res = pD3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, createDeviceFlags, featureLevelArray, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &featureLevel, &g_pd3dDeviceContext);
+    if (FAILED(res)) { // draw without the graphics card
+        res = pD3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, createDeviceFlags, featureLevelArray, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &featureLevel, &g_pd3dDeviceContext);
+    }
+
     if (res != S_OK) return false;
 
     CreateRenderTarget();
     return true;
 }
 
-void CleanupDeviceD3D()
-{
+// False if the graphics card is not back yet; the caller tries again later
+bool RecreateDevice(HWND hWnd) {
+    static const bool ownText = TextRender::IsActive(); // the font atlas then needs our shader
+    TextRender::Shutdown();
+    if (ImGui::GetIO().BackendRendererUserData) ImGui_ImplDX11_Shutdown();
+    CleanupDeviceD3D();
+    if (!CreateDeviceD3D(hWnd) || (ownText && !TextRender::Init(g_pd3dDevice))) return false;
+    g_ResizeWidth = g_ResizeHeight = 0; // the new swap chain has the window's size
+    g_SwapChainOccluded = false;
+    return ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+}
+
+void CleanupDeviceD3D() {
     CleanupRenderTarget();
     if (g_pSwapChain) { g_pSwapChain->Release(); g_pSwapChain = nullptr; }
     if (g_pd3dDeviceContext) { g_pd3dDeviceContext->Release(); g_pd3dDeviceContext = nullptr; }
     if (g_pd3dDevice) { g_pd3dDevice->Release(); g_pd3dDevice = nullptr; }
 }
 
-void CreateRenderTarget()
-{
-    ID3D11Texture2D* pBackBuffer;
+void CreateRenderTarget() {
+    ID3D11Texture2D* pBackBuffer = nullptr;
     g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&pBackBuffer));
-    g_pd3dDevice->CreateRenderTargetView(pBackBuffer, nullptr, &g_mainRenderTargetView);
-    pBackBuffer->Release();
+    if (pBackBuffer) {
+        g_pd3dDevice->CreateRenderTargetView(pBackBuffer, nullptr, &g_mainRenderTargetView);
+        pBackBuffer->Release();
+    }
 }
 
-void CleanupRenderTarget()
-{
+void CleanupRenderTarget() {
     if (g_mainRenderTargetView) { g_mainRenderTargetView->Release(); g_mainRenderTargetView = nullptr; }
 }
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
-LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
-{
+LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // Sent when the taskbar appears: at logon, or after Explorer restarted
+    static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    if (msg == taskbarCreated && !::IsWindowVisible(hWnd) && !g_isShuttingDown.load()) {
+        Shell_NotifyIconW(NIM_ADD, &g_nid);
+        return 0;
+    }
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
         return true;
 
-    switch (msg)
-    {
+    switch (msg) {
+    case WM_GETMINMAXINFO:
+        // Below this the port checkboxes and tabs no longer fit
+        reinterpret_cast<MINMAXINFO*>(lParam)->ptMinTrackSize = {
+            static_cast<LONG>(MIN_WINDOW_W * g_mainScale), static_cast<LONG>(MIN_WINDOW_H * g_mainScale) };
+        return 0;
     case WM_SIZE:
         if (wParam == SIZE_MINIMIZED) {
-            if (g_reduceToTray) {
+            // Check reduceToTray
+            AppConfig cfg;
+            AppConfigManager::LoadSettings(cfg);
+            if (cfg.reduceToTray) {
                 Shell_NotifyIconW(NIM_ADD, &g_nid);
                 ShowWindow(hWnd, SW_HIDE);
             }
             return 0;
         }
-        g_ResizeWidth = (UINT)LOWORD(lParam);
-        g_ResizeHeight = (UINT)HIWORD(lParam);
+        g_ResizeWidth = static_cast<UINT>(LOWORD(lParam));
+        g_ResizeHeight = static_cast<UINT>(HIWORD(lParam));
         return 0;
+    case WM_SHOWWINDOW:
+        if (wParam) Shell_NotifyIconW(NIM_DELETE, &g_nid); // also when a second copy brought it back
+        break;
     case WM_TRAYICON:
         if (lParam == WM_LBUTTONUP || lParam == WM_RBUTTONUP || lParam == WM_LBUTTONDBLCLK) {
             ShowWindow(hWnd, SW_RESTORE);
@@ -2298,49 +1448,20 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         }
         return 0;
     case WM_CLOSE:
-        if (g_isShuttingDown.load()) {
-            // Second click: Hide the window while cleanup continues in background
-            ::ShowWindow(hWnd, SW_HIDE);
-        } else {
-            g_isShuttingDown.store(true);
-        }
-        return 0; // Always return 0 to prevent DefWindowProc from closing the window immediately
+        // Hide right away; the main loop removes the ports, then exits
+        ::SetPropW(hWnd, CLOSING_PROP, reinterpret_cast<HANDLE>(1));
+        ::ShowWindow(hWnd, SW_HIDE);
+        Shell_NotifyIconW(NIM_DELETE, &g_nid);
+        g_isShuttingDown.store(true);
+        return 0;
     case WM_SYSCOMMAND:
         if ((wParam & 0xfff0) == SC_KEYMENU) return 0;
         break;
     case WM_DESTROY:
+        ::RemovePropW(hWnd, CLOSING_PROP);
         Shell_NotifyIconW(NIM_DELETE, &g_nid);
         ::PostQuitMessage(0);
         return 0;
     }
     return ::DefWindowProcW(hWnd, msg, wParam, lParam);
-}
-
-// ΓöÇΓöÇ Centralized Serial Writing with Multiplexing ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
-void SendToSerial(int portIdx, const std::vector<uint8_t>& data) {
-    auto sp = GetSafeSerialPort();
-    if (!sp || !sp->IsOpen() || data.empty()) return;
-
-    std::lock_guard<std::mutex> lock(g_serialWriteMutex);
-    std::vector<uint8_t> mux;
-
-    // Yamaha Multiplexing (Serial TO HOST protocol):
-    // Prepend 0xF5 <port> if we are switching from a different virtual port.
-    // 1-indexed ports: 1-8
-    if (g_lastSentPort.load(std::memory_order_relaxed) != portIdx) {
-        mux.push_back(0xF5);
-        mux.push_back((uint8_t)portIdx);
-        g_lastSentPort.store(portIdx, std::memory_order_relaxed);
-        
-        // Log the multiplexing byte for visibility (Port Select)
-        std::string hex = "F5 " + BytesToHex({ (uint8_t)portIdx });
-        std::string desc = (portIdx == 5) ? "(Addressing MIDI OUT)" : ("(Addressing Parts " + std::to_string((portIdx - 1) * 16 + 1) + "-" + std::to_string(portIdx * 16) + ")");
-        AddLog(LogSourceType::APP_INFO, "[Port Select] " + hex, false, desc);
-        
-        sp->Write(mux);
-        g_bytesSent.fetch_add(mux.size(), std::memory_order_relaxed);
-    }
-
-    sp->Write(data);
-    g_bytesSent.fetch_add(data.size(), std::memory_order_relaxed);
 }

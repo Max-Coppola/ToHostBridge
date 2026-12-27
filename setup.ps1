@@ -1,25 +1,32 @@
+# Downloads the two NuGet packages CMakeLists.txt expects into packages/.
+# Run once after cloning, then build with build_app.ps1. WiX 3.11 (for make_msi.ps1) is fetched too.
 $ErrorActionPreference = "Stop"
 
-$nugetUrl = "https://dist.nuget.org/win-x86-commandline/latest/nuget.exe"
-$nugetFile = "nuget.exe"
+$packages = "packages"
+New-Item -ItemType Directory -Force -Path $packages | Out-Null
 
-if (-not (Test-Path $nugetFile)) {
-    Write-Host "Downloading nuget.exe..."
-    Invoke-WebRequest -Uri $nugetUrl -OutFile $nugetFile
+function Get-NuGetPackage($url, $dest) {
+    if (Test-Path $dest) {
+        Write-Host "Already present: $dest"
+        return
+    }
+    $zip = "$dest.zip"
+    Write-Host "Downloading $url"
+    Invoke-WebRequest -Uri $url -OutFile $zip
+    Expand-Archive -Path $zip -DestinationPath $dest
+    Remove-Item $zip
 }
 
-$midiNupkgUrl = "https://github.com/microsoft/MIDI/releases/download/rc-3/Microsoft.Windows.Devices.Midi2.1.0.16-rc.3.7.nupkg"
-$midiNupkgFile = "Microsoft.Windows.Devices.Midi2.1.0.16-rc.3.7.nupkg"
+# C++/WinRT code generator (cppwinrt.exe)
+Get-NuGetPackage "https://www.nuget.org/api/v2/package/Microsoft.Windows.CppWinRT/2.0.240405.15" `
+    "$packages\Microsoft.Windows.CppWinRT.2.0.240405.15"
 
-if (-not (Test-Path $midiNupkgFile)) {
-    Write-Host "Downloading Windows MIDI Services NuGet package..."
-    Invoke-WebRequest -Uri $midiNupkgUrl -OutFile $midiNupkgFile
-}
+# Windows MIDI Services in-box API (x64 build only). MIT license, from Microsoft's GitHub release.
+Get-NuGetPackage "https://github.com/microsoft/MIDI/releases/download/inbox-preview-11/Windows.Devices.Midi2.0.99.92-preview.11.nupkg" `
+    "$packages\Windows.Devices.Midi2.0.99.92-preview.11"
 
-Write-Host "Installing Microsoft.Windows.CppWinRT..."
-.\nuget.exe install Microsoft.Windows.CppWinRT -Version 2.0.240405.15 -OutputDirectory packages
+# WiX 3.11 for the MSI installer
+Get-NuGetPackage "https://www.nuget.org/api/v2/package/WiX/3.11.2" `
+    "$packages\WiX.3.11.2"
 
-Write-Host "Extracting Microsoft.Windows.Devices.Midi2..."
-.\nuget.exe install Microsoft.Windows.Devices.Midi2 -Source "$PWD" -OutputDirectory packages -Prerelease
-
-Write-Host "Setup complete!"
+Write-Host "Setup complete." -ForegroundColor Green

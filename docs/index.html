@@ -7,7 +7,7 @@
     <meta name="google-site-verification" content="google4a6a02ea05f53018" />
     <meta name="keywords"
         content="Yamaha TO HOST Driver alternative, Yamaha TO HOST Driver windows 10, Yamaha TO HOST Driver windows 11, CBX Driver windows 10, CBX alternative, TO HOST Yamaha windows 10, USB Serial TO HOST Yamaha, MIDI Serial Bridge, Yamaha MU128 Windows 11, Yamaha MU2000 Driver, XG MIDI Serial, Yamaha UX16 alternative, Legacy Yamaha MIDI Driver">
-    <title>ToHost Bridge | The Professional MIDI to Yamaha Serial Bridge</title>
+    <title>ToHost Bridge | Yamaha TO HOST MIDI Serial Bridge</title>
     <link rel="icon" type="image/x-icon" href="favicon.ico">
     <link rel="stylesheet" href="style.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -21,9 +21,9 @@
         <nav>
             <div class="logo">TO<span>HOST</span> BRIDGE</div>
             <div class="links">
-                <a href="#performance">Performance</a>
+                <a href="#performance">Videos</a>
                 <a href="#features">Features</a>
-                <a href="#screenshots">Gallery</a>
+                <a href="#screenshots">Interface</a>
                 <a href="#requirements">Requirements</a>
                 <a href="https://github.com/Max-Coppola/ToHostBridge" class="btn-github">GitHub</a>
             </div>
@@ -32,60 +32,72 @@
 
     <section class="hero">
         <div class="hero-content">
-            <h1>The Ultimate MIDI Bridge for Yamaha Synthesizers</h1>
-            <p>Seamlessly connect your modern Windows PC to legacy Yamaha synthesizers via TO HOST serial
-                ports.<br><br>ToHost Bridge provides high-performance, 80-channel MIDI multiplexing completely free and
-                open source.</p>
+            <h1>MIDI Bridge for Yamaha Synthesizers</h1>
+            <p>Connects Yamaha synths with a TO HOST serial port to Windows.<br><br>Up to 7 virtual MIDI ports share one 38,400 baud serial cable, so you can play every part and edit sounds from your PC.</p>
             <div class="hero-btns">
-                <a href="https://apps.microsoft.com/detail/9plvb2ngp1xs" class="btn-ms-store">
-                    <svg class="ms-logo" viewBox="0 0 23 23" width="24" height="24">
-                        <path fill="#f35325" d="M1 1h10v10H1z" />
-                        <path fill="#81bc06" d="M12 1h10v10H12z" />
-                        <path fill="#05a6f0" d="M1 12h10v10H1z" />
-                        <path fill="#ffba08" d="M12 12h10v10H12z" />
+                <div class="store">
+                    <a href="https://apps.microsoft.com/detail/9plvb2ngp1xs" class="btn-ms-store" id="store-button"
+                        aria-expanded="false" aria-controls="store-notice">
+                        <svg class="ms-logo" viewBox="0 0 23 23" width="24" height="24">
+                            <path fill="#f35325" d="M1 1h10v10H1z" />
+                            <path fill="#81bc06" d="M12 1h10v10H12z" />
+                            <path fill="#05a6f0" d="M1 12h10v10H1z" />
+                            <path fill="#ffba08" d="M12 12h10v10H12z" />
+                        </svg>
+                        <div class="ms-store-text">
+                            <span class="get-it">For Windows 11</span>
+                            <span class="ms-store">Microsoft Store</span>
+                        </div>
+                    </a>
+                    <div class="store-notice" id="store-notice">
+                        <p><strong>Windows 11 only</strong>The Store version doesn't run on older versions of Windows. For those, use GitHub Releases.</p>
+                        <a href="https://apps.microsoft.com/detail/9plvb2ngp1xs" class="store-continue">Continue to the Store &rarr;</a>
+                    </div>
+                </div>
+                <a href="https://github.com/Max-Coppola/ToHostBridge/releases" class="btn-ms-store">
+                    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor"
+                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 3v12M7 10l5 5 5-5M4 20h16" />
                     </svg>
                     <div class="ms-store-text">
-                        <span class="get-it">Get it from</span>
-                        <span class="ms-store">Microsoft Store</span>
+                        <span class="get-it">For Windows 7 to 11</span>
+                        <span class="ms-store">GitHub Releases</span>
                     </div>
                 </a>
-                <div class="secondary-btns">
-                    <a href="https://github.com/Max-Coppola/ToHostBridge/releases/download/v1.3/ToHostBridge.msi"
-                        class="btn-small">Installer (.MSI)</a>
-                    <a href="https://github.com/Max-Coppola/ToHostBridge/releases/download/v1.3/ToHostBridge.exe"
-                        class="btn-small">Standalone (.EXE)</a>
-                </div>
-                <div class="github-note">Standalone and MSI installers are available on GitHub.</div>
             </div>
-            <div class="version">Version 1.3 | Windows 10/11 x64</div>
+            <p class="github-note">On Windows 7, 8 or 10? Download it from GitHub Releases.</p>
+            <div class="version">Version 2.1.0 | Windows 7 to 11 | 32/64 bit</div>
         </div>
     </section>
 
     <section id="performance" class="video-demo">
         <div class="container">
-            <h2>ToHost Bridge in Action</h2>
-            <p class="section-subtitle">Real-woirld examples of ToHost Bridge.</p>
+            <h2>Demonstration Videos</h2>
+            <p class="section-subtitle">ToHost Bridge playing Yamaha tone generators.</p>
             <div class="slider-container">
                 <div class="prev-btn slider-nav">&#10094;</div>
                 <div class="next-btn slider-nav">&#10095;</div>
 
                 <div class="slider-wrapper">
                     <div class="slider-track" id="slider-track">
-                        <!-- Slide 1 -->
                         <div class="slide">
                             <iframe src="https://www.youtube.com/embed/Hk0NPLoW5CE" title="MU2000 Setup Demonstration"
                                 frameborder="0"
                                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                                 allowfullscreen></iframe>
                         </div>
-                        <!-- Slide 2 -->
                         <div class="slide">
                             <iframe src="https://www.youtube.com/embed/jU2ricepsSM" title="Synthesizer Performance"
                                 frameborder="0"
                                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                                 allowfullscreen></iframe>
                         </div>
-                        <!-- Slide 3 -->
+                        <div class="slide">
+                            <iframe src="https://www.youtube.com/embed/vFrD39V9v-M" title="MU128 and PLG Performance"
+                                frameborder="0"
+                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                                allowfullscreen></iframe>
+                        </div>
                         <div class="slide">
                             <iframe src="https://www.youtube.com/embed/h6RmxyzZxpc" title="XG Hardware Integration"
                                 frameborder="0"
@@ -99,6 +111,7 @@
                     <div class="dot active"></div>
                     <div class="dot"></div>
                     <div class="dot"></div>
+                    <div class="dot"></div>
                 </div>
             </div>
         </div>
@@ -110,27 +123,23 @@
             <div class="feature-grid">
                 <div class="feature-card">
                     <div class="icon">🎹</div>
-                    <h3>5 Virtual Outputs</h3>
-                    <p>Multiplex up to 5 virtual MIDI out ports (80 MIDI channels) into a single high-speed serial
-                        stream for multi-part setups.</p>
+                    <h3>7 Virtual Outputs</h3>
+                    <p>Up to 7 MIDI out ports (112 channels) over one serial cable.</p>
                 </div>
                 <div class="feature-card">
                     <div class="icon">⚡</div>
-                    <h3>Zero Lag</h3>
-                    <p>Highly optimized C++ engine with real-time thread priority ensures rock-solid timing and low
-                        latency.</p>
+                    <h3>Low Latency</h3>
+                    <p>MIDI has its own high-priority threads, so the window never holds it up.</p>
                 </div>
                 <div class="feature-card">
                     <div class="icon">🛠️</div>
-                    <h3>MIDI 2.0 Ready</h3>
-                    <p>Built on the official Microsoft Windows MIDI Services SDK for the best compatibility and
-                        performance.</p>
+                    <h3>Choice of MIDI Cable</h3>
+                    <p>Works with Windows MIDI Services, sbvmidi or a virtual MIDI cable you already use.</p>
                 </div>
                 <div class="feature-card">
                     <div class="icon">📦</div>
-                    <h3>Small & Portable</h3>
-                    <p>Runs as a single executable or installs via a per-user MSI without admin rights. Stealthy system
-                        tray mode included.</p>
+                    <h3>Stays Out of the Way</h3>
+                    <p>It can minimize to the system tray and can reconnect when the COM port comes back.</p>
                 </div>
             </div>
         </div>
@@ -138,32 +147,27 @@
 
     <section class="features tech-specs">
         <div class="container">
-            <h2>Technical Advantage</h2>
+            <h2>Technical Details</h2>
             <div class="feature-grid">
                 <div class="feature-card">
                     <div class="icon">💾</div>
-                    <h3>Bulletproof SysEx</h3>
-                    <p>Verified stable with 256-byte bulk dumps that often crash budget USB-MIDI cables. Perfect for
-                        Yamaha Data Filer and bulk editing.</p>
+                    <h3>SysEx Support</h3>
+                    <p>Works with bulk dumps, voice edits and XG editors.</p>
                 </div>
                 <div class="feature-card">
                     <div class="icon">🚀</div>
-                    <h3>23% More Bandwidth</h3>
-                    <p>TO HOST operates at 38,400 baud.</p>
-                    <p>This provides a 23% speed
-                        increase over the 31,250 baud of standard MIDI.</p>
+                    <h3>38,400 Baud Rate</h3>
+                    <p>TO HOST operates at 38,400 baud, roughly 23% faster than standard 31,250 baud MIDI DIN cables.</p>
                 </div>
                 <div class="feature-card">
                     <div class="icon">🔌</div>
-                    <h3>The Single-Cable Solution</h3>
-                    <p>Replace expensive multi-port interfaces and complex cabling with one high-speed Serial-to-USB
-                        link for all 64 channels.</p>
+                    <h3>Single Cable Connection</h3>
+                    <p>One mini-DIN 8-pin to USB cable carries every part.</p>
                 </div>
                 <div class="feature-card drawback">
                     <div class="icon">⚠️</div>
-                    <h3>Standalone App Required</h3>
-                    <p>Unlike USB-MIDI interfaces with system-level drivers, you need the
-                        app to be running at all times to bridge MIDI data to your hardware.</p>
+                    <h3>Keep It Open</h3>
+                    <p>ToHost Bridge has to stay open while you play.</p>
                 </div>
             </div>
         </div>
@@ -171,19 +175,20 @@
 
     <section id="screenshots" class="gallery">
         <div class="container">
-            <h2>Visual Interface</h2>
+            <h2>Screenshots</h2>
+            <p class="section-subtitle">ToHost Bridge with a Yamaha CS1x on COM4.</p>
             <div class="screenshot-grid">
                 <div class="screenshot">
                     <img src="assets/Connection%20tab.png" alt="Connection Tab">
-                    <span>Main Connection Hub</span>
+                    <span>Connection Tab</span>
                 </div>
                 <div class="screenshot">
-                    <img src="assets/Debug%20tab.png" alt="Debug Tab">
-                    <span>Real-time MIDI Traffic Monitoring</span>
+                    <img src="assets/Debug%20tab.png" alt="Debug View Tab">
+                    <span>Debug View Tab</span>
                 </div>
                 <div class="screenshot">
                     <img src="assets/Settings%20tab.png" alt="Settings Tab">
-                    <span>Customizable UI & Colors</span>
+                    <span>Settings Tab</span>
                 </div>
             </div>
         </div>
@@ -191,33 +196,24 @@
 
     <section id="requirements" class="requirements">
         <div class="container">
-            <h2>System Dependencies</h2>
-            <p class="section-subtitle">Ensure these essential components are installed for the best experience.</p>
+            <h2>Requirements</h2>
+            <p class="section-subtitle">Pick where the virtual MIDI ports come from. The installer asks, and you can change it later in Settings.</p>
             <div class="dependency-grid">
                 <div class="dep-card">
-                    <div class="dep-icon">
-                        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--accent-primary)"
-                            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M2 9h20M2 15h20M7 9v6M12 9v6M17 9v6" />
-                            <rect x="2" y="5" width="20" height="14" rx="2" />
-                        </svg>
-                    </div>
                     <h3>Windows MIDI Services</h3>
-                    <p>The modern MIDI 2.0 backbone for Windows, essential for low-latency virtual ports.</p>
-                    <a href="https://microsoft.github.io/MIDI/get-latest/#:~:text=Download%20Latest%20x64%20Installer"
-                        class="btn-link" target="_blank" rel="noopener">Official Download &rarr;</a>
+                    <p>Built into Windows 11 25H2 and later, so you don't install anything else. 64-bit version only.</p>
                 </div>
                 <div class="dep-card">
-                    <div class="dep-icon">
-                        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#0078d7" stroke-width="2"
-                            stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" />
-                        </svg>
+                    <h3>sbvmidi</h3>
+                    <p>A free virtual MIDI driver by Springbeats, for Windows 7 and later. Its ports Springbeats vMIDI1 to vMIDI7 are Out 1 to 7, and vMIDI8 is In.</p>
+                    <div class="dep-actions">
+                        <a href="https://springbeats.com/sbvmidi/"
+                            class="btn-primary" target="_blank" rel="noopener">Download sbvmidi &rarr;</a>
                     </div>
-                    <h3>Visual C++ Redist</h3>
-                    <p>Microsoft's runtime libraries (2015-2022) required for the core C++ application engine.</p>
-                    <a href="https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/#:~:text=https://aka.ms/vc14/vc_redist.x64.exe"
-                        class="btn-link" target="_blank" rel="noopener">Official Download &rarr;</a>
+                </div>
+                <div class="dep-card">
+                    <h3>Your own cable</h3>
+                    <p>Already use a virtual MIDI cable? Choose its ports in Settings.</p>
                 </div>
             </div>
         </div>
@@ -230,7 +226,26 @@
     </footer>
 
     <script>
-        // Minimal seamless slider engine
+        // The Store button first opens a notice; the link in it goes to the Store
+        const storeButton = document.getElementById('store-button');
+        const storeNotice = document.getElementById('store-notice');
+
+        function showStoreNotice(show) {
+            storeNotice.classList.toggle('open', show);
+            storeButton.setAttribute('aria-expanded', show);
+        }
+
+        storeButton.addEventListener('click', (e) => {
+            e.preventDefault();
+            showStoreNotice(!storeNotice.classList.contains('open'));
+        });
+        document.addEventListener('click', (e) => {
+            if (!e.target.closest('.store')) showStoreNotice(false);
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') showStoreNotice(false);
+        });
+
         const track = document.getElementById('slider-track');
         const slides = document.querySelectorAll('.slide');
         const dots = document.querySelectorAll('.dot');

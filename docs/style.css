@@ -112,9 +112,9 @@ nav {
 
 .hero-btns {
     display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 30px;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 16px;
     margin-bottom: 15px;
 }
 
@@ -122,14 +122,14 @@ nav {
     background: #000;
     color: #fff;
     text-decoration: none;
-    padding: 10px 24px;
+    padding: 8px 16px;
     border-radius: 8px;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     border: 1.5px solid #444;
     transition: background 0.3s, border-color 0.3s, transform 0.2s;
-    min-width: 240px;
+    min-width: 205px;
     box-shadow: 0 4px 15px rgba(0, 0, 0, 0.4);
 }
 
@@ -155,39 +155,91 @@ nav {
 }
 
 .ms-store-text .ms-store {
-    font-size: 18px;
+    font-size: 16px;
     font-weight: 700;
 }
 
-.secondary-btns {
-    display: flex;
-    gap: 15px;
+/* Windows 11 notice that drops down from the Store button */
+.store {
+    position: relative;
 }
 
-.btn-small {
+.store-notice {
+    position: absolute;
+    top: calc(100% + 12px);
+    left: 50%;
+    width: 280px;
+    padding: 18px;
     background: #ffffff;
-    color: var(--text-dim);
-    text-decoration: none;
-    padding: 8px 16px;
-    border-radius: 6px;
-    font-size: 13px;
-    font-weight: 600;
     border: 1px solid var(--glass-border);
-    transition: all 0.3s;
-    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.03);
+    border-radius: 14px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.18);
+    text-align: left;
+    z-index: 10;
+    visibility: hidden;
+    opacity: 0;
+    transform: translate(-50%, -10px) scale(0.96);
+    transform-origin: top center;
+    transition: opacity 0.2s, transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.2s;
 }
 
-.btn-small:hover {
-    background: #f8f9fa;
-    color: var(--accent-primary);
-    border-color: var(--accent-primary);
-    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.05);
+.store-notice.open {
+    visibility: visible;
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
 }
 
-.github-note {
-    font-size: 12px;
+.store-notice::before {
+    content: "";
+    position: absolute;
+    top: -7px;
+    left: calc(50% - 6px);
+    width: 12px;
+    height: 12px;
+    background: inherit;
+    border: inherit;
+    border-right: none;
+    border-bottom: none;
+    transform: rotate(45deg);
+}
+
+.hero .store-notice p {
+    font-size: 14px;
+    line-height: 1.5;
     color: var(--text-dim);
-    margin-top: 2px;
+    margin: 0 0 14px;
+}
+
+.store-notice strong {
+    display: block;
+    font-size: 16px;
+    color: #1d1d1f;
+}
+
+.store-continue {
+    display: block;
+    padding: 10px;
+    background: var(--accent-primary);
+    color: #ffffff;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    text-align: center;
+    text-decoration: none;
+}
+
+.store-continue:hover {
+    filter: brightness(1.1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .store-notice { transition: none; }
+}
+
+.hero .github-note {
+    font-size: 14px;
+    color: var(--text-dim);
+    margin: 0 auto 15px;
     font-weight: 500;
 }
 
@@ -304,9 +356,10 @@ section h2 + .section-subtitle {
 
 .section-subtitle {
     color: var(--text-dim);
-    margin-bottom: 20px;
+    margin-bottom: 40px;
     font-size: 19px;
-    max-width: 800px;
+    max-width: 1000px;
+    text-align: center;
     margin-left: auto;
     margin-right: auto;
     white-space: nowrap;
@@ -314,9 +367,9 @@ section h2 + .section-subtitle {
 
 .dependency-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-    gap: 40px;
-    max-width: 960px;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 30px;
+    max-width: 1100px;
     margin: 0 auto;
 }
 
@@ -485,3 +538,39 @@ footer {
     width: 24px;
     border-radius: 4px;
 }
+
+.dependency-single {
+    display: flex;
+    justify-content: center;
+    max-width: 800px;
+    margin: 0 auto;
+}
+
+.dep-card.focused {
+    max-width: 600px;
+    padding: 60px;
+}
+
+.dep-actions {
+    margin-top: 10px;
+}
+
+.btn-primary {
+    display: inline-block;
+    background: var(--accent-primary);
+    color: #fff;
+    padding: 14px 28px;
+    border-radius: 12px;
+    text-decoration: none;
+    font-weight: 700;
+    font-size: 16px;
+    transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow: 0 10px 25px rgba(0, 123, 255, 0.2);
+}
+
+.btn-primary:hover {
+    background: var(--accent-secondary);
+    transform: translateY(-3px) scale(1.02);
+    box-shadow: 0 15px 35px rgba(0, 123, 255, 0.3);
+}
+
