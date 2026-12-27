@@ -1,0 +1,17 @@
+sbvmidi, the Springbeats Virtual MIDI Cable
+Copyright (c) 2016 Springbeats SARL
+https://springbeats.com/sbvmidi/
+
+sbvmidi-setup.exe is Springbeats' own, unmodified installer. It is included with
+ToHost Bridge with the permission of Springbeats. ToHost Bridge does not contain
+any sbvmidi code and is not made by Springbeats.
+
+sbvmidi is available under the GNU GPL version 2 or later, or the GNU AGPL version 3:
+https://www.gnu.org/licenses/
+Source code: https://bitbucket.org/springbeats/sbvmidi
+
+It is distributed WITHOUT ANY WARRANTY, without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+To remove it, uninstall "Springbeats Virtual MIDI Cable" in Windows Settings.
+Removing ToHost Bridge does not remove sbvmidi.

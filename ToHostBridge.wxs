@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Build with make_msi.ps1 (-Arch x64 or x86). Arch selects the files and the cable choices. -->
+<!-- Build with make_msi.ps1 (-Arch x64 or x86). Arch selects the files and the cable choices.
+     SbvmidiSetup is the path of Springbeats' installer; without it the page links to their website. -->
 <?ifndef Arch ?><?define Arch = "x64" ?><?endif ?>
 <?if $(var.Arch) = "x64" ?>
     <?define Win64 = "yes" ?>
@@ -7,6 +8,11 @@
 <?else ?>
     <?define Win64 = "no" ?>
     <?define BuildDir = "build-x86\Release" ?>
+<?endif ?>
+<?ifdef SbvmidiSetup ?>
+    <?define SbvmidiLabel = "sbvmidi by Springbeats (free, included)" ?>
+<?else ?>
+    <?define SbvmidiLabel = "sbvmidi by Springbeats (free download)" ?>
 <?endif ?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
     <Product Id="*" Name="ToHost Bridge" Language="1033" Version="2.1.0.0" Manufacturer="Max Coppola" UpgradeCode="{5D8A3B2C-1F4D-4E5A-9B6C-8E7D9F0A1B2C}">
@@ -57,6 +63,46 @@
         <Condition Message="This version needs Windows 10 or 11. On Windows 7 or 8, use the x86 installer.">Installed OR WINBUILD &gt;= 10240</Condition>
 <?endif ?>
 
+<?ifdef SbvmidiSetup ?>
+        <!-- SBVMIDI_PRESENT: Springbeats' uninstall entry, whose name has two closing braces in their script, in the 64-bit or 32-bit registry. -->
+        <Property Id="INSTALL_SBVMIDI" Value="1" />
+        <Property Id="SBVMIDI_PRESENT">
+            <RegistrySearch Id="SbvSearch32" Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\[\{]A8CB35CC-1005-456C-8930-54BE87A593B6[\}][\}]_is1" Name="UninstallString" Type="raw" Win64="no" />
+            <RegistrySearch Id="SbvSearch32b" Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\[\{]A8CB35CC-1005-456C-8930-54BE87A593B6[\}]_is1" Name="UninstallString" Type="raw" Win64="no" />
+<?if $(var.Arch) = "x64" ?>
+            <RegistrySearch Id="SbvSearch64" Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\[\{]A8CB35CC-1005-456C-8930-54BE87A593B6[\}][\}]_is1" Name="UninstallString" Type="raw" Win64="yes" />
+            <RegistrySearch Id="SbvSearch64b" Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\[\{]A8CB35CC-1005-456C-8930-54BE87A593B6[\}]_is1" Name="UninstallString" Type="raw" Win64="yes" />
+<?endif ?>
+        </Property>
+<?endif ?>
+
+        <!-- The cable page only lists what works on this PC: Windows MIDI Services (WMS_RUNS) and
+             sbvmidi (SBVMIDI_RUNS: Windows 7 or later, Intel or AMD). -->
+<?if $(var.Arch) = "x64" ?>
+        <Property Id="CABLES_ALL" Value="3" />
+        <Property Id="CABLES_WMS" Value="3" />
+<?endif ?>
+        <Property Id="CABLES_SBV" Value="3" />
+        <Property Id="CPU_ARCH">
+            <RegistrySearch Id="CpuArchSearch" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Session Manager\Environment" Name="PROCESSOR_ARCHITECTURE" Type="raw" />
+        </Property>
+        <SetProperty Id="SBVMIDI_RUNS" Value="1" After="AppSearch" Sequence="ui">VersionNT &gt;= 601 AND CPU_ARCH &lt;&gt; "ARM64"</SetProperty>
+<?if $(var.Arch) = "x64" ?>
+        <SetProperty Id="WMS_RUNS" Value="1" After="SetSBVMIDI_RUNS" Sequence="ui">WINBUILD &gt;= 26200</SetProperty>
+        <!-- The suggestion, or the choice of an earlier install, may not work here -->
+        <SetProperty Action="CableNeedsSbvmidi" Id="MIDI_BACKEND" Value="2" After="SetWMS_RUNS" Sequence="ui">NOT WMS_RUNS AND SBVMIDI_RUNS AND MIDI_BACKEND &lt;&gt; "3"</SetProperty>
+        <SetProperty Action="CableNeedsWms" Id="MIDI_BACKEND" Value="1" After="CableNeedsSbvmidi" Sequence="ui">WMS_RUNS AND NOT SBVMIDI_RUNS AND MIDI_BACKEND &lt;&gt; "3"</SetProperty>
+        <SetProperty Action="CableNeedsOwn" Id="MIDI_BACKEND" Value="3" After="CableNeedsWms" Sequence="ui">NOT WMS_RUNS AND NOT SBVMIDI_RUNS</SetProperty>
+        <SetProperty Id="CABLES_ALL" Value="[MIDI_BACKEND]" After="CableNeedsOwn" Sequence="ui">WMS_RUNS AND SBVMIDI_RUNS</SetProperty>
+        <SetProperty Action="ClearALL" Id="CABLES_ALL" Value="none" After="CableNeedsOwn" Sequence="ui">NOT (WMS_RUNS AND SBVMIDI_RUNS)</SetProperty>
+        <SetProperty Id="CABLES_WMS" Value="[MIDI_BACKEND]" After="CableNeedsOwn" Sequence="ui">WMS_RUNS AND NOT SBVMIDI_RUNS</SetProperty>
+        <SetProperty Action="ClearWMS" Id="CABLES_WMS" Value="none" After="CableNeedsOwn" Sequence="ui">NOT (WMS_RUNS AND NOT SBVMIDI_RUNS)</SetProperty>
+<?else ?>
+        <SetProperty Action="CableNeedsOwn" Id="MIDI_BACKEND" Value="3" After="SetSBVMIDI_RUNS" Sequence="ui">NOT SBVMIDI_RUNS</SetProperty>
+<?endif ?>
+        <SetProperty Id="CABLES_SBV" Value="[MIDI_BACKEND]" After="CableNeedsOwn" Sequence="ui">NOT WMS_RUNS AND SBVMIDI_RUNS</SetProperty>
+        <SetProperty Action="ClearSBV" Id="CABLES_SBV" Value="none" After="CableNeedsOwn" Sequence="ui">NOT (NOT WMS_RUNS AND SBVMIDI_RUNS)</SetProperty>
+
         <Icon Id="app.ico" SourceFile="app.ico" />
         <Property Id="ARPPRODUCTICON" Value="app.ico" />
 
@@ -86,6 +132,17 @@
             </Component>
         </DirectoryRef>
 
+<?ifdef SbvmidiSetup ?>
+        <DirectoryRef Id="INSTALLFOLDER">
+            <Component Id="SbvmidiFiles" Guid="{C3D4E5F6-A7B8-4C7D-8E8F-909E1B2C3D4E}" Win64="$(var.Win64)">
+                <RegistryValue Root="HKCU" Key="Software\MaxCoppola\ToHostBridge" Name="sbvmidiSetup" Type="integer" Value="1" KeyPath="yes" />
+                <File Id="SbvmidiSetupEXE" Name="sbvmidi-setup.exe" Source="$(var.SbvmidiSetup)" Checksum="yes" />
+                <File Id="SbvmidiNotice" Source="third_party\sbvmidi\sbvmidi-notice.txt" />
+                <RemoveFolder Id="SbvmidiFiles_Folder_Remove" Directory="INSTALLFOLDER" On="uninstall" />
+            </Component>
+        </DirectoryRef>
+<?endif ?>
+
         <DirectoryRef Id="DesktopFolder">
             <Component Id="DesktopShortcut" Guid="{B2C3D4E5-F6A7-4B6C-9D7E-8F8D9A0B1C2D}" Win64="$(var.Win64)">
                 <Condition>INSTALL_SHORTCUT = 1</Condition>
@@ -103,6 +160,9 @@
         <Feature Id="ProductFeature" Title="ToHost Bridge" Level="1">
             <ComponentRef Id="MainExecutable" />
             <ComponentRef Id="DesktopShortcut" />
+<?ifdef SbvmidiSetup ?>
+            <ComponentRef Id="SbvmidiFiles" />
+<?endif ?>
         </Feature>
 
         <Property Id="INSTALL_SHORTCUT" Value="1" />
@@ -125,58 +185,90 @@
                 <Control Id="Description" Type="Text" X="25" Y="23" Width="320" Height="15" Transparent="yes" NoPrefix="yes" Text="Your music software talks to the synth through virtual MIDI ports." />
 
                 <Control Id="Intro" Type="Text" X="25" Y="52" Width="320" Height="20" NoPrefix="yes" Text="Choose where those ports come from. You can change this later in Settings." />
+                <!-- A radio button cannot be hidden on its own, so there is one list for each kind of PC.
+                     The others are set to "none".
+                     Next puts the choice into MIDI_BACKEND. -->
 <?if $(var.Arch) = "x64" ?>
-                <Control Id="CableChoice" Type="RadioButtonGroup" X="25" Y="76" Width="330" Height="88" Property="MIDI_BACKEND">
-                    <RadioButtonGroup Property="MIDI_BACKEND">
+                <Control Id="CablesAll" Type="RadioButtonGroup" X="25" Y="76" Width="330" Height="88" Property="CABLES_ALL" Hidden="yes">
+                    <RadioButtonGroup Property="CABLES_ALL">
                         <RadioButton Value="0" X="0" Y="0" Width="330" Height="18" Text="Automatic: Windows MIDI Services if available, otherwise sbvmidi" />
-                        <RadioButton Value="1" X="0" Y="22" Width="330" Height="18" Text="Windows MIDI Services (built into Windows 11 25H2 and later)" />
-                        <RadioButton Value="2" X="0" Y="44" Width="330" Height="18" Text="sbvmidi by Springbeats (free download)" />
+                        <RadioButton Value="1" X="0" Y="22" Width="330" Height="18" Text="Windows MIDI Services (built into Windows)" />
+                        <RadioButton Value="2" X="0" Y="44" Width="330" Height="18" Text="$(var.SbvmidiLabel)" />
                         <RadioButton Value="3" X="0" Y="66" Width="330" Height="18" Text="My own virtual MIDI cable, install nothing" />
                     </RadioButtonGroup>
+                    <Condition Action="show">WMS_RUNS AND SBVMIDI_RUNS</Condition>
                 </Control>
-<?else ?>
-                <Control Id="CableChoice" Type="RadioButtonGroup" X="25" Y="76" Width="330" Height="66" Property="MIDI_BACKEND">
-                    <RadioButtonGroup Property="MIDI_BACKEND">
-                        <RadioButton Value="2" X="0" Y="0" Width="330" Height="18" Text="sbvmidi by Springbeats (free download)" />
+                <Control Id="CablesWms" Type="RadioButtonGroup" X="25" Y="76" Width="330" Height="44" Property="CABLES_WMS" Hidden="yes">
+                    <RadioButtonGroup Property="CABLES_WMS">
+                        <RadioButton Value="1" X="0" Y="0" Width="330" Height="18" Text="Windows MIDI Services (built into Windows)" />
                         <RadioButton Value="3" X="0" Y="22" Width="330" Height="18" Text="My own virtual MIDI cable, install nothing" />
                     </RadioButtonGroup>
+                    <Condition Action="show">WMS_RUNS AND NOT SBVMIDI_RUNS</Condition>
                 </Control>
 <?endif ?>
-
-                <Control Id="WmsHelp" Type="Text" X="25" Y="172" Width="320" Height="30" NoPrefix="yes" Text="Needs Windows 11 25H2 or later. ToHost Bridge creates the ports itself. On older Windows, use sbvmidi.">
-                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "1" OR WINBUILD &lt; 26200</Condition>
-                    <Condition Action="show">MIDI_BACKEND = "1" AND WINBUILD &gt;= 26200</Condition>
+                <Control Id="CablesSbv" Type="RadioButtonGroup" X="25" Y="76" Width="330" Height="44" Property="CABLES_SBV" Hidden="yes">
+                    <RadioButtonGroup Property="CABLES_SBV">
+                        <RadioButton Value="2" X="0" Y="0" Width="330" Height="18" Text="$(var.SbvmidiLabel)" />
+                        <RadioButton Value="3" X="0" Y="22" Width="330" Height="18" Text="My own virtual MIDI cable, install nothing" />
+                    </RadioButtonGroup>
+                    <Condition Action="show">NOT WMS_RUNS AND SBVMIDI_RUNS</Condition>
                 </Control>
-                <Control Id="WmsTooOld" Type="Text" X="25" Y="172" Width="320" Height="30" NoPrefix="yes" Hidden="yes" Text="Windows MIDI Services needs Windows 11 25H2 or later. On this PC, choose sbvmidi or your own cable.">
-                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "1" OR WINBUILD &gt;= 26200</Condition>
-                    <Condition Action="show">MIDI_BACKEND = "1" AND WINBUILD &lt; 26200</Condition>
+                <!-- Text, because a list needs at least two choices (error 2855) -->
+                <Control Id="CablesOwn" Type="Text" X="25" Y="76" Width="320" Height="30" NoPrefix="yes" Hidden="yes" Text="This version of Windows has no Windows MIDI Services and cannot run sbvmidi, so you need your own virtual MIDI cable.">
+                    <Condition Action="show">NOT WMS_RUNS AND NOT SBVMIDI_RUNS</Condition>
+                </Control>
+
+                <Control Id="WmsHelp" Type="Text" X="25" Y="172" Width="320" Height="30" NoPrefix="yes" Text="ToHost Bridge creates the ports itself. You don't need to install anything else.">
+                    <Condition Action="hide">NOT (CABLES_ALL = "1" OR CABLES_WMS = "1")</Condition>
+                    <Condition Action="show">(CABLES_ALL = "1" OR CABLES_WMS = "1")</Condition>
                 </Control>
                 <Control Id="WmsButton" Type="PushButton" X="25" Y="206" Width="150" Height="17" Text="About Windows MIDI Services">
-                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "1"</Condition>
-                    <Condition Action="show">MIDI_BACKEND = "1"</Condition>
+                    <Condition Action="hide">NOT (CABLES_ALL = "1" OR CABLES_WMS = "1")</Condition>
+                    <Condition Action="show">(CABLES_ALL = "1" OR CABLES_WMS = "1")</Condition>
                     <Publish Property="WixShellExecTarget" Value="https://aka.ms/midi">1</Publish>
                     <Publish Event="DoAction" Value="OpenUrl">1</Publish>
                 </Control>
 
-                <Control Id="SbvHelp" Type="Text" X="25" Y="172" Width="320" Height="30" NoPrefix="yes" Text="Install sbvmidi from the Springbeats website. ToHost Bridge finds its ports by itself.">
-                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "2"</Condition>
-                    <Condition Action="show">MIDI_BACKEND = "2"</Condition>
+<?ifdef SbvmidiSetup ?>
+                <Control Id="SbvHelp" Type="Text" X="25" Y="172" Width="320" Height="30" NoPrefix="yes" Text="The sbvmidi setup by Springbeats opens after this one. It asks for administrator rights because it installs a driver.">
+                    <Condition Action="hide">NOT ((CABLES_ALL = "2" OR CABLES_SBV = "2") AND NOT SBVMIDI_PRESENT)</Condition>
+                    <Condition Action="show">(CABLES_ALL = "2" OR CABLES_SBV = "2") AND NOT SBVMIDI_PRESENT</Condition>
                 </Control>
-                <Control Id="SbvButton" Type="PushButton" X="25" Y="206" Width="150" Height="17" Text="Download sbvmidi">
-                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "2"</Condition>
-                    <Condition Action="show">MIDI_BACKEND = "2"</Condition>
+                <Control Id="SbvCheckBox" Type="CheckBox" X="25" Y="206" Width="150" Height="17" Property="INSTALL_SBVMIDI" CheckBoxValue="1" Text="Install sbvmidi">
+                    <Condition Action="hide">NOT ((CABLES_ALL = "2" OR CABLES_SBV = "2") AND NOT SBVMIDI_PRESENT)</Condition>
+                    <Condition Action="show">(CABLES_ALL = "2" OR CABLES_SBV = "2") AND NOT SBVMIDI_PRESENT</Condition>
+                </Control>
+                <Control Id="SbvPresent" Type="Text" X="25" Y="172" Width="320" Height="30" NoPrefix="yes" Hidden="yes" Text="sbvmidi is already installed. ToHost Bridge finds its ports by itself.">
+                    <Condition Action="hide">NOT (CABLES_ALL = "2" OR CABLES_SBV = "2") OR NOT SBVMIDI_PRESENT</Condition>
+                    <Condition Action="show">(CABLES_ALL = "2" OR CABLES_SBV = "2") AND SBVMIDI_PRESENT</Condition>
+                </Control>
+                <Control Id="SbvButton" Type="PushButton" X="245" Y="206" Width="100" Height="17" Text="About sbvmidi">
+                    <Condition Action="hide">NOT (CABLES_ALL = "2" OR CABLES_SBV = "2")</Condition>
+                    <Condition Action="show">(CABLES_ALL = "2" OR CABLES_SBV = "2")</Condition>
                     <Publish Property="WixShellExecTarget" Value="https://springbeats.com/sbvmidi/">1</Publish>
                     <Publish Event="DoAction" Value="OpenUrl">1</Publish>
                 </Control>
+<?else ?>
+                <Control Id="SbvHelp" Type="Text" X="25" Y="172" Width="320" Height="30" NoPrefix="yes" Text="Install sbvmidi from the Springbeats website. ToHost Bridge finds its ports by itself.">
+                    <Condition Action="hide">NOT (CABLES_ALL = "2" OR CABLES_SBV = "2")</Condition>
+                    <Condition Action="show">(CABLES_ALL = "2" OR CABLES_SBV = "2")</Condition>
+                </Control>
+                <Control Id="SbvButton" Type="PushButton" X="25" Y="206" Width="150" Height="17" Text="Download sbvmidi">
+                    <Condition Action="hide">NOT (CABLES_ALL = "2" OR CABLES_SBV = "2")</Condition>
+                    <Condition Action="show">(CABLES_ALL = "2" OR CABLES_SBV = "2")</Condition>
+                    <Publish Property="WixShellExecTarget" Value="https://springbeats.com/sbvmidi/">1</Publish>
+                    <Publish Event="DoAction" Value="OpenUrl">1</Publish>
+                </Control>
+<?endif ?>
 
                 <Control Id="OwnHelp" Type="Text" X="25" Y="172" Width="320" Height="40" NoPrefix="yes" Text="After setup, open Settings in ToHost Bridge and pick your cable's ports.">
-                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "3"</Condition>
-                    <Condition Action="show">MIDI_BACKEND = "3"</Condition>
+                    <Condition Action="hide">NOT (CABLES_ALL = "3" OR CABLES_WMS = "3" OR CABLES_SBV = "3" OR (NOT WMS_RUNS AND NOT SBVMIDI_RUNS))</Condition>
+                    <Condition Action="show">(CABLES_ALL = "3" OR CABLES_WMS = "3" OR CABLES_SBV = "3" OR (NOT WMS_RUNS AND NOT SBVMIDI_RUNS))</Condition>
                 </Control>
 
                 <Control Id="AutoHelp" Type="Text" X="25" Y="172" Width="320" Height="40" NoPrefix="yes" Text="ToHost Bridge uses Windows MIDI Services when Windows has it and sbvmidi otherwise.">
-                    <Condition Action="hide">MIDI_BACKEND &lt;&gt; "0"</Condition>
-                    <Condition Action="show">MIDI_BACKEND = "0"</Condition>
+                    <Condition Action="hide">NOT CABLES_ALL = "0"</Condition>
+                    <Condition Action="show">CABLES_ALL = "0"</Condition>
                 </Control>
             </Dialog>
 
@@ -199,8 +291,13 @@
             <!-- MANDATORY Navigation sequence overrides -->
             <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="MidiCableDlg" Order="10">1</Publish>
             <Publish Dialog="MidiCableDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" Order="10">1</Publish>
-            <Publish Dialog="MidiCableDlg" Control="Next" Property="CABLE_STAMP" Value="[Date] [Time]" Order="1">1</Publish>
-            <Publish Dialog="MidiCableDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="10">MIDI_BACKEND &lt;&gt; "1" OR WINBUILD &gt;= 26200</Publish>
+<?if $(var.Arch) = "x64" ?>
+            <Publish Dialog="MidiCableDlg" Control="Next" Property="MIDI_BACKEND" Value="[CABLES_ALL]" Order="1">CABLES_ALL &lt;&gt; "none"</Publish>
+            <Publish Dialog="MidiCableDlg" Control="Next" Property="MIDI_BACKEND" Value="[CABLES_WMS]" Order="1">CABLES_WMS &lt;&gt; "none"</Publish>
+<?endif ?>
+            <Publish Dialog="MidiCableDlg" Control="Next" Property="MIDI_BACKEND" Value="[CABLES_SBV]" Order="1">CABLES_SBV &lt;&gt; "none"</Publish>
+            <Publish Dialog="MidiCableDlg" Control="Next" Property="CABLE_STAMP" Value="[Date] [Time]" Order="2">1</Publish>
+            <Publish Dialog="MidiCableDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="10">1</Publish>
             <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="MidiCableDlg" Order="10">1</Publish>
             <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Order="10">WIXUI_INSTALLDIR_VALID="1"</Publish>
             <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg">1</Publish>
@@ -218,5 +315,14 @@
         <CustomAction Id="OpenUrl" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
         <CustomAction Id="LaunchApplication" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" />
 
+<?ifdef SbvmidiSetup ?>
+        <!-- Springbeats' setup, between our progress page and our last page. Not in silent installs. -->
+        <CustomAction Id="SetSbvmidiTarget" Property="WixShellExecTarget" Value="[#SbvmidiSetupEXE]" />
+        <CustomAction Id="RunSbvmidiSetup" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
+        <InstallUISequence>
+            <Custom Action="SetSbvmidiTarget" After="ExecuteAction">CABLE_STAMP &lt;&gt; "none" AND NOT Installed AND INSTALL_SBVMIDI = "1" AND MIDI_BACKEND = "2" AND NOT SBVMIDI_PRESENT</Custom>
+            <Custom Action="RunSbvmidiSetup" After="SetSbvmidiTarget">CABLE_STAMP &lt;&gt; "none" AND NOT Installed AND INSTALL_SBVMIDI = "1" AND MIDI_BACKEND = "2" AND NOT SBVMIDI_PRESENT</Custom>
+        </InstallUISequence>
+<?endif ?>
     </Product>
 </Wix>

@@ -51,6 +51,8 @@ public:
     static bool IsWindows10OrGreater();
     static std::wstring GetIniPath();
     static bool HasSettings();
+    // Springbeats' installer, which our MSI puts beside the exe. Empty if it is not there.
+    static const std::wstring& SbvmidiSetup();
     // After installing to another folder than before, takes the settings along.
     static void BringSettingsFromDefaultFolder();
     static int GetInstallerMidiBackend();

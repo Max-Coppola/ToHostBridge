@@ -53,9 +53,9 @@ Serial port parameters:
 Tip: In Windows Device Manager, open your USB serial adapter properties, go to Port Settings -> Advanced, and set the Latency Timer to 1 ms.
 
 ## Getting started
-1. Run the installer. On the "Virtual MIDI cable" page, choose where the virtual MIDI ports come from:
+1. Run the installer. On the "Virtual MIDI cable" page, choose where the virtual MIDI ports come from. It only lists what works on your version of Windows:
    * Windows MIDI Services: built into Windows 11 25H2 and later, so you don't install anything else. 64-bit build only.
-   * [sbvmidi](https://springbeats.com/sbvmidi/): a free driver by Springbeats for Windows 7 and later. Its ports have fixed names: `Springbeats vMIDI1` to `vMIDI7` are Out 1 to 7, and `vMIDI8` is In.
+   * [sbvmidi](https://springbeats.com/sbvmidi/): a free driver by Springbeats for Windows 7 and later. The installer includes Springbeats' own setup and opens it after ToHost Bridge is installed. It needs administrator rights. Its ports have fixed names: `Springbeats vMIDI1` to `vMIDI7` are Out 1 to 7, and `vMIDI8` is In. If your DAW sends SysEx messages longer than about 240 bytes in one go, sbvmidi can lose part of them (seen on Windows 11 with sbvmidi 1.0.2), so use Windows MIDI Services for large dumps to the synth. Recording dumps from the synth works.
    * Your own cable: pick its ports in Settings after setup.
 2. Launch `ToHostBridge.exe`.
 3. Choose your COM port, turn on the MIDI ports you need and click Connect.
@@ -77,3 +77,6 @@ If something doesn't connect, start the app with `--log-file thb.log` and check 
 
 ## License
 MIT License. Created by Maxime Coppola.
+
+## Credits
+[sbvmidi](https://springbeats.com/sbvmidi/) is made by [Springbeats](https://springbeats.com/), who kindly allowed ToHost Bridge to include its installer. sbvmidi is free and open source under the GNU GPL v2 or later, or the GNU AGPL v3. Its [source code](https://bitbucket.org/springbeats/sbvmidi) is on Bitbucket.

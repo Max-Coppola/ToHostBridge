@@ -26,6 +26,7 @@ nuget.exe
 *.msix
 *.txt
 !CMakeLists.txt
+!third_party/sbvmidi/sbvmidi-notice.txt
 
 # Assets
 app.png

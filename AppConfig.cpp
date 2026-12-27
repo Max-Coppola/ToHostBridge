@@ -64,6 +64,15 @@ bool AppConfigManager::HasSettings() {
     return GetFileAttributesW(GetIniPath().c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
+const std::wstring& AppConfigManager::SbvmidiSetup() {
+    static const std::wstring path = [] {
+        const std::wstring exe = ExePath();
+        const std::wstring setup = exe.substr(0, exe.find_last_of(L"\\/")) + L"\\sbvmidi-setup.exe";
+        return GetFileAttributesW(setup.c_str()) != INVALID_FILE_ATTRIBUTES ? setup : std::wstring();
+    }();
+    return path;
+}
+
 void AppConfigManager::BringSettingsFromDefaultFolder() {
     if (IsPackagedProcess() || HasSettings()) return;
     // Only for a copy the installer put here, not for one started from anywhere

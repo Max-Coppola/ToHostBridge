@@ -1,6 +1,8 @@
 # Builds the MSI installer from an existing build (run build_app.ps1 first).
 #   .\make_msi.ps1            -> releases\ToHostBridge_v2.1.0_x64.msi
 #   .\make_msi.ps1 -Arch x86  -> releases\ToHostBridge_v2.1.0_x86.msi
+# Springbeats' installer goes into third_party\sbvmidi\sbvmidi-setup.exe (not in the repository,
+# get it from https://springbeats.com/sbvmidi/). Without it, the installer links to their website.
 param(
     [ValidateSet("x64", "x86")]
     [string]$Arch = "x64"
@@ -17,7 +19,16 @@ if (-not (Test-Path "build-$Arch\Release\ToHostBridge.exe")) {
 }
 New-Item -ItemType Directory -Force -Path $objDir, "releases" | Out-Null
 
-& "$wixBin\candle.exe" -nologo -arch $Arch "-dArch=$Arch" -ext WixUIExtension -ext WixUtilExtension `
+$sbvmidi = "third_party\sbvmidi\sbvmidi-setup.exe"
+$defines = @("-dArch=$Arch")
+if (Test-Path $sbvmidi) {
+    $defines += "-dSbvmidiSetup=$sbvmidi"
+    Write-Host "sbvmidi setup included: $((Get-FileHash $sbvmidi).Hash)"
+} else {
+    Write-Host "Without the sbvmidi setup ($sbvmidi is missing)" -ForegroundColor Yellow
+}
+
+& "$wixBin\candle.exe" -nologo -arch $Arch $defines -ext WixUIExtension -ext WixUtilExtension `
     -out "$objDir\ToHostBridge.wixobj" ToHostBridge.wxs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

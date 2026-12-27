@@ -737,7 +737,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE /*hPrevInstan
                         };
                         auto sbvmidiButton = [&]() {
                             ImGui::SameLine();
-                            if (ImGui::Button("Download sbvmidi")) ShellExecuteA(NULL, "open", "https://springbeats.com/sbvmidi/", NULL, NULL, SW_SHOWNORMAL);
+                            const std::wstring& setup = AppConfigManager::SbvmidiSetup();
+                            if (setup.empty()) {
+                                if (ImGui::Button("Download sbvmidi")) ShellExecuteA(NULL, "open", "https://springbeats.com/sbvmidi/", NULL, NULL, SW_SHOWNORMAL);
+                            } else if (ImGui::Button("Install sbvmidi")) {
+                                // On its own thread: ShellExecute waits for the administrator prompt
+                                std::thread([setup] { ShellExecuteW(NULL, L"open", setup.c_str(), NULL, NULL, SW_SHOWNORMAL); }).detach();
+                            }
                         };
                         if (currentStatus == MidiServiceStatus::NOT_RESPONDING) {
                             // No "Try again": the engine never calls a service that has hung once
