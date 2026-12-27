@@ -55,7 +55,7 @@ Tip: In Windows Device Manager, open your USB serial adapter properties, go to P
 ## Getting started
 1. Run the installer. On the "Virtual MIDI cable" page, choose where the virtual MIDI ports come from. It only lists what works on your version of Windows:
    * Windows MIDI Services: built into Windows 11 25H2 and later, so you don't install anything else. 64-bit build only.
-   * [sbvmidi](https://springbeats.com/sbvmidi/): a free driver by Springbeats for Windows 7 and later. The installer includes Springbeats' own setup and opens it after ToHost Bridge is installed. It needs administrator rights. Its ports have fixed names: `Springbeats vMIDI1` to `vMIDI7` are Out 1 to 7, and `vMIDI8` is In. If your DAW sends SysEx messages longer than about 240 bytes in one go, sbvmidi can lose part of them (seen on Windows 11 with sbvmidi 1.0.2), so use Windows MIDI Services for large dumps to the synth. Recording dumps from the synth works.
+   * [sbvmidi](https://springbeats.com/sbvmidi/): a free driver by Springbeats for Windows 7 and later. The installer includes Springbeats' own setup and opens it after ToHost Bridge is installed. It needs administrator rights. Its ports have fixed names: `Springbeats vMIDI1` to `vMIDI7` are Out 1 to 7, and `vMIDI8` is In. If your DAW sends more than about 240 bytes of SysEx in one go, sbvmidi can lose part of it (seen on Windows 11 with sbvmidi 1.0.2). If your SysEx program has a buffer size and a delay setting, 128 bytes and 40 ms work. Otherwise use Windows MIDI Services for large dumps to the synth. Recording dumps from the synth works.
    * Your own cable: pick its ports in Settings after setup.
 2. Launch `ToHostBridge.exe`.
 3. Choose your COM port, turn on the MIDI ports you need and click Connect.
@@ -71,8 +71,7 @@ If something doesn't connect, start the app with `--log-file thb.log` and check 
 * CBX Out 3: Parts 33-48
 * CBX Out 4: Parts 49-64
 * CBX Out 5: Parts 65-80 / Hardware MIDI OUT
-* CBX Out 6: Parts 81-96
-* CBX Out 7: Parts 97-112
+* CBX Out 6 and 7: extra ports, mostly for PLG plug-in boards. A normal MU does not use them.
 * CBX In: from the synth to your DAW
 
 ## License

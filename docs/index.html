@@ -102,7 +102,7 @@
         <p>The installer asks which one to use. You can change it later in Settings.</p>
         <dl>
             <div><dt>Windows MIDI Services</dt><dd>Part of Windows 11 25H2 and later, so there is nothing else to install. 64-bit only.</dd></div>
-            <div><dt>sbvmidi</dt><dd>A free driver by <a href="https://springbeats.com/sbvmidi/">Springbeats</a> for Windows 7 and later. The GitHub installers include its setup, with their permission. Its ports have their own names: Springbeats vMIDI1 to vMIDI7 are Out 1 to 7, and vMIDI8 is In. It can lose data when music software sends a large SysEx dump to the synth, so use Windows MIDI Services for those.</dd></div>
+            <div><dt>sbvmidi</dt><dd>A free driver by <a href="https://springbeats.com/sbvmidi/">Springbeats</a> for Windows 7 and later. The GitHub installers include its setup, with their permission. Its ports have their own names: Springbeats vMIDI1 to vMIDI7 are Out 1 to 7, and vMIDI8 is In. It can lose data when music software sends a large SysEx dump to the synth, so send those in small pieces (128 bytes, 40 ms apart) or use Windows MIDI Services.</dd></div>
             <div><dt>Your own cable</dt><dd>If you already use a virtual MIDI cable, choose its ports in Settings.</dd></div>
         </dl>
     </section>
