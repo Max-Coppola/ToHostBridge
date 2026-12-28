@@ -44,6 +44,7 @@ dialog button { position: fixed; top: 14px; right: 18px; width: 44px; height: 44
 figcaption { margin-top: 10px; text-align: center; font-size: 15px; font-weight: 600; color: #5a626d; }
 
 .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; }
+.columns p + p { margin-top: 12px; }
 #player { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 10px; background: #111; }
 .videos { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 16px; }
 .videos a { color: #474e58; font-size: 15px; line-height: 1.4; text-decoration: none; }

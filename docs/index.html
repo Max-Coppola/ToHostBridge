@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>ToHost Bridge: use Yamaha TO HOST synths on Windows 7 to 11</title>
-    <meta name="description" content="Free replacement for Yamaha's CBX serial driver. Connects MU, QY, CS and other TO HOST synths to 32-bit and 64-bit Windows with up to 7 MIDI ports over one serial cable.">
+    <meta name="description" content="Free replacement for Yamaha's CBX serial driver. Connects MU, QY, CS and other TO HOST synths to 32-bit and 64-bit Windows with up to 7 MIDI ports over one serial cable. Also works with the Roland SC-88VL.">
     <meta name="google-site-verification" content="google4a6a02ea05f53018">
     <link rel="canonical" href="https://max-coppola.github.io/ToHostBridge/">
     <meta property="og:type" content="website">
@@ -33,7 +33,7 @@
 
     <section class="hero" id="top">
         <h1>MIDI Bridge for Yamaha Synthesizers</h1>
-        <p>Connects Yamaha synths with a TO HOST port to Windows. It replaces Yamaha's CBX driver, which doesn't work on 64-bit Windows.</p>
+        <p>Play your Yamaha or Roland synth from your PC through its serial port. No MIDI interface needed.</p>
         <div class="downloads">
             <div class="store">
                 <a href="https://apps.microsoft.com/detail/9plvb2ngp1xs" class="download" id="store-button" aria-expanded="false" aria-controls="store-notice">
@@ -71,7 +71,8 @@
         </div>
         <div>
             <h2>Synths</h2>
-            <p>MU5 to MU2000, QY70, QY100, CS1x, CS2x, CS6x, CS6R, AN1x, S30, S80, S90, VL70-m, CBX-K1, CBX-K2, and the Clavinova and PSR models that have a TO HOST port.</p>
+            <p>Every Yamaha synth with a TO HOST port, MU5 to MU2000, QY70, QY100, CS1x, CS2x, CS6x, CS6R, AN1x, S30, S80, S90, VL70-m, CBX-K1, CBX-K2, Clavinova and PSR models that have a TO HOST port.</p>
+            <p>Roland synths with a COMPUTER port.</p>
         </div>
     </section>
 
@@ -89,10 +90,10 @@
     <section id="setup">
         <h2>Setup</h2>
         <ol>
-            <li>Connect the synth's TO HOST port to the PC with a USB serial adapter (FTDI recommended) or an RS-232 cable.</li>
-            <li>Set the host switch on the back of the synth to PC-2.</li>
+            <li>Connect the synth's TO HOST port (COMPUTER or SERIAL on a Roland) to the PC with a USB serial adapter (FTDI recommended) or an RS-232 cable.</li>
+            <li>Set the switch on the back of the synth to PC-2.</li>
             <li>Open ToHost Bridge, choose the COM port and click Connect.</li>
-            <li>In your music software, use the MIDI ports CBX Out 1 and up, and CBX In.</li>
+            <li>In your music software, use the MIDI ports CBX Out 1 and up, and CBX In. On an SC-88VL, Out 1 plays parts A01 to A16 and Out 2 plays B01 to B16.</li>
         </ol>
         <p class="tip">Notes arrive late? Open your USB serial adapter in Device Manager and set its latency timer to 1 ms (Port Settings, Advanced). For anything else, <a href="https://github.com/Max-Coppola/ToHostBridge/issues">open an issue on GitHub</a>.</p>
     </section>
@@ -102,7 +103,7 @@
         <p>The installer asks which one to use. You can change it later in Settings.</p>
         <dl>
             <div><dt>Windows MIDI Services</dt><dd>Part of Windows 11 25H2 and later, so there is nothing else to install. 64-bit only.</dd></div>
-            <div><dt>sbvmidi</dt><dd>A free driver by <a href="https://springbeats.com/sbvmidi/">Springbeats</a> for Windows 7 and later. The GitHub installers include its setup, with their permission. Its ports have their own names: Springbeats vMIDI1 to vMIDI7 are Out 1 to 7, and vMIDI8 is In. It can lose data when music software sends a large SysEx dump to the synth, so send those in small pieces (128 bytes, 40 ms apart) or use Windows MIDI Services.</dd></div>
+            <div><dt>sbvmidi</dt><dd>A free driver by <a href="https://springbeats.com/sbvmidi/">Springbeats</a> for Windows 7 and later, included in the GitHub installers. In your music software, vMIDI1 to vMIDI7 are Out 1 to 7, and vMIDI8 is In.</dd></div>
             <div><dt>Your own cable</dt><dd>If you already use a virtual MIDI cable, choose its ports in Settings.</dd></div>
         </dl>
     </section>

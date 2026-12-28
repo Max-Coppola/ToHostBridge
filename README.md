@@ -1,5 +1,5 @@
 # ToHost Bridge
-Connects Yamaha synths with a TO HOST serial port to Windows.
+Connects Yamaha synths with a TO HOST serial port to Windows. Roland synths with a COMPUTER serial port can work too.
 
 ## What it does
 Yamaha's CBX serial drivers were written for 16-bit and 32-bit Windows and don't work on 64-bit systems. ToHost Bridge does their job: it gives your DAW virtual MIDI ports and sends them to the synth through a COM port at 38,400 baud.
@@ -10,6 +10,14 @@ It works with single-port and multi-port Yamaha hardware:
 * CS and AN series: CS6x, CS6R, CS2x, CS1x, AN1x
 * S and VL series: S90, S80, S30, VL70-m
 * Keyboards and modules: CBX-K1, CBX-K2, and TO HOST equipped Clavinova or PSR models
+* Any Yamaha synth with a TO HOST port
+
+### Roland synths
+Some Roland synths have the same kind of mini-DIN port, called COMPUTER or SERIAL.
+* Tested: SC-88VL, with all 32 parts
+* Should work, but not tested: SC-88, SC-88 Pro, SC-8820, SC-8850, SC-55mkII, JV-1010, XP-10, PMA-5
+
+If you try one of these, please open an issue and say whether it works.
 
 ## Interface
 These pictures show a Yamaha CS1x on COM4.
@@ -32,14 +40,18 @@ These pictures show a Yamaha CS1x on COM4.
 * Can reconnect when the COM port comes back
 * Can minimize to the system tray
 * Shows the MIDI traffic live, in hex
-* Panic and XG Reset buttons
-* Detects the synth model
+* Panic, XG Reset and GS Reset buttons
+* Detects the synth model. Most Roland synths only show as "Roland GS synth".
 * Dark and light mode
 * Works with Windows MIDI Services, sbvmidi, or a virtual MIDI cable you already use
 * 64-bit build for Windows 10 and 11, 32-bit build for Windows 7 and later. The 32-bit build should also work on Windows Vista SP2 with the KB971644 update (DirectX 11), but it was only tested on 32-bit Windows 7. On Vista you need your own virtual MIDI cable, because sbvmidi starts at Windows 7.
 
 ## Hardware setup
-Connect your PC to the synthesizer TO HOST mini-DIN 8-pin port using a USB serial adapter (FTDI recommended) or a standard RS-232 serial cable.
+Connect your PC to the synthesizer TO HOST (Yamaha) or COMPUTER (Roland) mini-DIN 8-pin port using a USB serial adapter (FTDI recommended) or a standard RS-232 serial cable.
+
+<img src="docs/assets/usb-cable.png" width="320" alt="USB to 8-pin mini-DIN serial cable, with the pin numbers of the plug">
+
+Example of a USB to mini-DIN cable. Buy one made for Yamaha TO HOST or Roland COMPUTER ports: cables with the same plug are also sold for other devices and can be wired differently.
 
 Set the switch on the back of your synthesizer to `PC-2` (38.4 kbps).
 
@@ -66,13 +78,21 @@ You can switch cables later in Settings. Keep ToHost Bridge open while you play;
 If something doesn't connect, start the app with `--log-file thb.log` and check the log.
 
 ## Port routing
+Yamaha:
 * CBX Out 1: Parts 1-16
 * CBX Out 2: Parts 17-32
 * CBX Out 3: Parts 33-48
 * CBX Out 4: Parts 49-64
 * CBX Out 5: Parts 65-80 / Hardware MIDI OUT
 * CBX Out 6 and 7: extra ports, mostly for PLG plug-in boards. A normal MU does not use them.
-* CBX In: from the synth to your DAW
+
+Roland:
+* CBX Out 1: Part group A (A01-A16)
+* CBX Out 2: Part group B (B01-B16), on 32-part synths such as the SC-88VL
+* CBX Out 3 and 4: Part groups C and D, SC-8850 only (not tested)
+* On a synth with 16 parts, only use CBX Out 1.
+
+CBX In goes from the synth to your DAW on both.
 
 ## License
 MIT License. Created by Maxime Coppola.
